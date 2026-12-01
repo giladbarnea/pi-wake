@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 308" role="img" aria-label="A small warm light over a dark horizon">
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#101017"/><stop offset="1" stop-color="#222035"/>
+    </linearGradient>
+    <radialGradient id="halo">
+      <stop stop-color="#e5ac76" stop-opacity=".26"/><stop offset="1" stop-color="#e5ac76" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="edge">
+      <stop stop-color="#9486af" stop-opacity="0"/><stop offset=".72" stop-color="#b0a4cb" stop-opacity=".6"/><stop offset="1" stop-color="#b0a4cb" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="308" rx="18" fill="url(#sky)"/>
+  <ellipse cx="908" cy="152" rx="132" ry="100" fill="url(#halo)"/>
+  <path d="M33 207H1167M106 233H1094M190 259H1010" fill="none" stroke="url(#edge)" stroke-width="1"/>
+  <path d="M908 192v15" stroke="#d49e76" stroke-opacity=".6"/>
+  <circle cx="908" cy="150" r="27" fill="none" stroke="#e4b985" stroke-opacity=".33"/>
+  <circle cx="908" cy="150" r="12" fill="none" stroke="#e4b985" stroke-opacity=".65"/>
+  <circle cx="908" cy="150" r="4" fill="#f4cb94"/>
+</svg>

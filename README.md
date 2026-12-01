@@ -1,0 +1,38 @@
+---
+last_updated: 2026-11-30T21-17
+---
+
+![Pi Wake: one light at the far end of a dark horizon](assets/wake.svg)
+
+# Pi Wake
+
+[![npm](https://img.shields.io/npm/v/%40giladbarnea%2Fpi-wake)](https://www.npmjs.com/package/@giladbarnea/pi-wake)
+[![Tests](https://github.com/giladbarnea/pi-wake/actions/workflows/test.yml/badge.svg)](https://github.com/giladbarnea/pi-wake/actions/workflows/test.yml)
+[![Pi](https://img.shields.io/badge/Pi-1.5%2B-281d42)](https://github.com/earendil-works/pi)
+[![MIT](https://img.shields.io/badge/license-MIT-555)](LICENSE)
+
+**Ask Pi to check back later.** It can leave a build running, wait for an answer, or come back to a task without polling. The wake starts a new turn in the session that set it, with the message the agent left itself.
+
+```sh
+pi install npm:@giladbarnea/pi-wake
+```
+
+Already using [Simple Team](https://github.com/giladbarnea/pi-simple-team)? You have the same tools without a second install.
+
+## A wake belongs to its session
+
+You can `/reload` or quit Pi. Reopen the same session and its scheduled wakes are still there. If one fell due while Pi was closed, it fires when you reopen the session and says how late it is. Forking the conversation does not copy its alarms.
+
+| Tool | What it does |
+| --- | --- |
+| `schedule_wake` | Wake this session once, after `delayMinutes`, with a `message`. For periodic checks, schedule the next wake after each check. |
+| `list_wakes` | See what's pending, with IDs, slugs and absolute and relative times. |
+| `cancel_wakes` | Cancel by ID or slug, or cancel every pending wake with `all: true`. |
+
+A wake’s name is never reused in the same session. After all 576 two-word names have been used, new names get a numeric suffix.
+
+In fullscreen, recent wake results show the due time and a live countdown. Outside fullscreen, they keep a fixed dated time.
+
+Upgrading from Simple Team’s built-in reminders needs no migration. Restart Pi or run `/reload`. If you load both packages, update both copies together or remove the extra standalone copy. A pre-extraction Simple Team copy still owns its old tools until you update or remove it. Stop the old Pi process before resuming the same session elsewhere.
+
+Use the new tool names in scripts and `--tools` or `--exclude-tools` selectors. The old names are not aliases.
