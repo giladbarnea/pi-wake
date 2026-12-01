@@ -8,6 +8,7 @@ import wake from "../index.ts";
 import { visibleLength } from "../render-support/ansi.ts";
 
 type JsonRecord = Record<string, unknown>;
+const TOOL_CALL_ID = "test-call";
 
 type ToolResult = {
 	content: Array<{ type: string; text: string }>;
@@ -33,7 +34,7 @@ type RegisteredTool = {
 		result: ToolResult,
 		options: { expanded: boolean },
 		theme: { bold: (text: string) => string; fg: (token: string, text: string) => string },
-		context: { args: JsonRecord; isError?: boolean },
+		context: { args: JsonRecord; toolCallId: string; isError?: boolean },
 	) => RenderedToolResult;
 	execute: (
 		toolCallId: string,
@@ -102,7 +103,7 @@ class ExtensionHost {
 	async executeResult(toolName: string, params: JsonRecord, context: unknown = this.context): Promise<ToolResult> {
 		const tool = this.tools.get(toolName);
 		assert.ok(tool, `Expected extension host to register tool ${JSON.stringify(toolName)}.`);
-		return tool.execute("test-call", params, new AbortController().signal, undefined, context);
+		return tool.execute(TOOL_CALL_ID, params, new AbortController().signal, undefined, context);
 	}
 
 	renderResult(toolName: string, result: ToolResult, args: JsonRecord, view: { expanded?: boolean; width?: number; plain?: boolean; isError?: boolean } = {}): string[] {
@@ -112,7 +113,7 @@ class ExtensionHost {
 			bold: (text: string) => text,
 			fg: (token: string, text: string) => view.plain ? text : `«${token}:${text}»`,
 		};
-		return tool.renderResult(result, { expanded: view.expanded ?? false }, theme, { args, isError: view.isError }).render(view.width ?? 300);
+		return tool.renderResult(result, { expanded: view.expanded ?? false }, theme, { args, toolCallId: TOOL_CALL_ID, isError: view.isError }).render(view.width ?? 300);
 	}
 
 	async shutdown(): Promise<void> {

@@ -31,7 +31,7 @@ You can `/reload` or quit Pi. Reopen the same session and its scheduled wakes ar
 
 A wake’s name is never reused in the same session. After all 576 two-word names have been used, new names get a numeric suffix.
 
-In fullscreen, recent wake results show the due time and a live countdown. Outside fullscreen, they keep a fixed dated time.
+In fullscreen, recent wake results show the due time and a live countdown or elapsed time. Outside fullscreen, they keep a fixed dated time. Cancelled wakes and wakes this session cannot reach keep their dated due time and show `cancelled` or `unavailable`.
 
 Upgrading from Simple Team’s built-in reminders needs no migration. Restart Pi or run `/reload`. If you load both packages, update both copies together or remove the extra standalone copy. A pre-extraction Simple Team copy still owns its old tools until you update or remove it. Stop the old Pi process before resuming the same session elsewhere.
 
