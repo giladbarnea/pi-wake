@@ -1,17 +1,40 @@
 {
   "name": "@giladbarnea/pi-wake",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Durable one-shot reminders for Pi sessions.",
-  "keywords": ["pi-package", "pi", "reminders"],
+  "keywords": [
+    "pi-package",
+    "pi",
+    "reminders"
+  ],
   "author": "Gilad Barnea",
   "license": "MIT",
-  "repository": { "type": "git", "url": "git+https://github.com/giladbarnea/pi-wake.git" },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/giladbarnea/pi-wake.git"
+  },
   "homepage": "https://github.com/giladbarnea/pi-wake",
-  "bugs": { "url": "https://github.com/giladbarnea/pi-wake/issues" },
+  "bugs": {
+    "url": "https://github.com/giladbarnea/pi-wake/issues"
+  },
   "type": "module",
-  "exports": { ".": "./index.ts", "./records": "./records.ts", "./presentation": "./presentation.ts" },
-  "files": ["*.ts", "render-support", "assets", "README.md", "LICENSE"],
-  "pi": { "extensions": ["./index.ts"] },
+  "exports": {
+    ".": "./index.ts",
+    "./records": "./records.ts",
+    "./presentation": "./presentation.ts"
+  },
+  "files": [
+    "*.ts",
+    "render-support",
+    "assets",
+    "README.md",
+    "LICENSE"
+  ],
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  },
   "scripts": {
     "test": "bun test",
     "typecheck": "tsc -p tsconfig.json",
@@ -30,5 +53,7 @@
     "typebox": "1.3.27",
     "typescript": "5.9.3"
   },
-  "publishConfig": { "access": "public" }
+  "publishConfig": {
+    "access": "public"
+  }
 }
