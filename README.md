@@ -8,7 +8,7 @@ last_updated: 2026-11-30T21-17
 
 [![npm](https://img.shields.io/npm/v/%40giladbarnea%2Fpi-wake)](https://www.npmjs.com/package/@giladbarnea/pi-wake)
 [![Tests](https://github.com/giladbarnea/pi-wake/actions/workflows/test.yml/badge.svg)](https://github.com/giladbarnea/pi-wake/actions/workflows/test.yml)
-[![Pi](https://img.shields.io/badge/Pi-1.5%2B-281d42)](https://github.com/earendil-works/pi)
+[![Pi](https://img.shields.io/badge/Pi-1.7%2B-281d42)](https://github.com/earendil-works/pi)
 [![MIT](https://img.shields.io/badge/license-MIT-555)](LICENSE)
 
 **Ask Pi to check back later.** It can leave a build running, wait for an answer, or come back to a task without polling. The wake starts a new turn in the session that set it, with the message the agent left itself.
