@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, test } from "bun:test";
-import { lockState, lockSupervisor, observeCheck, OverdueTracker, overdueDeadline, prepareCheckDirectory, readClock, spawnSupervisor, type CheckResult, type ClockSample, type SupervisorSpec } from "../check-supervisor.ts";
+import { lockState, lockSupervisor, lockSupported, observeCheck, OverdueTracker, overdueDeadline, prepareCheckDirectory, readClock, spawnSupervisor, type CheckResult, type ClockSample, type SupervisorSpec } from "../check-supervisor.ts";
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-wake-check-"));
 afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -88,6 +88,39 @@ test("an exit reports the command's own wait value, without claiming a signal", 
 		await check.finished();
 	}));
 }, 20_000);
+
+test("$WAKE_WHEN_TIMEOUT stops a slow step inside the command's group, passes exit codes through, and fails loudly on a missing command", async () => {
+	const check = await startCheck([
+		"echo $$ > leader",
+		`"$WAKE_WHEN_TIMEOUT" 0.5 sh -c 'ps -o pgid= -p $$ > step-group; sleep 30'; echo "slow=$?"`,
+		`"$WAKE_WHEN_TIMEOUT" 5 sh -c 'exit 7'; echo "exit=$?"`,
+		`"$WAKE_WHEN_TIMEOUT" 5 no-such-command-for-wake-when; echo "missing=$?"`,
+		`"$WAKE_WHEN_TIMEOUT" 5; echo "usage=$?"`,
+	].join("\n"));
+	const group = await check.leader();
+	const result = await check.result();
+	assert.equal(result.cause, "exit");
+	assert.match(result.outputTail, /slow=142\n/, "SIGALRM ended the slow step");
+	assert.match(result.outputTail, /exit=7\n/);
+	assert.match(result.outputTail, /cannot run no-such-command-for-wake-when: .+\nmissing=127\n/);
+	assert.match(result.outputTail, /usage=125\n/);
+	assert.equal(Number(check.read("step-group")), group, "The bounded step ran in the command's own process group");
+	assert.ok(result.decided.elapsedMs - JSON.parse(check.read("started.json")!).elapsedMs < 3_000, "The 30-second sleep was cut at half a second");
+}, 20_000);
+
+test("a lock utility without the descriptor form is refused, and the real one is accepted", () => {
+	assert.equal(lockSupported(), true);
+	const stub = path.join(root, "old-lockf");
+	// Like lockf before macOS 15: a bare descriptor number is not a lockable file, and no command is a usage error.
+	fs.writeFileSync(stub, "#!/bin/sh\necho 'usage: lockf [-kns] [-t seconds] file command [arguments]' >&2\nexit 64\n", { mode: 0o755 });
+	process.env.PI_WAKE_CHECK_TEST_LOCKF = stub;
+	try {
+		assert.equal(lockSupported(), false);
+	} finally {
+		delete process.env.PI_WAKE_CHECK_TEST_LOCKF;
+	}
+	assert.equal(lockSupported(), true);
+});
 
 test("a command that signals its own group cannot end the supervisor's steps", async () => {
 	const check = await startCheck("trap '' HUP TERM INT; echo hb >&3; for i in 1 2 3 4 5 6 7 8; do kill -TERM 0; kill -HUP 0; kill -INT 0; sleep 0.1; done; exit 4");

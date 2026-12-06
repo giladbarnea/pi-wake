@@ -7,6 +7,24 @@ use warnings;
 # Steps join the check's own process group first, before loading anything else, so the helper's group kill covers them.
 # A step whose group is already gone was started after the stop; it exits, except publication, which is short and must run.
 # Joined steps ignore HUP, TERM and INT, so a command that signals its own group cannot end them; the helper's stop is KILL.
+# Every lock utility call goes through lock_command: hold a lock on an open descriptor, or probe a lockfile around a command.
+# Busy is exit 75 on both hosts. The `lock` step execs it before any module loads, so Pi's probes stay cheap.
+# PI_WAKE_CHECK_TEST_LOCKF stands in for macOS's lockf in tests.
+sub lock_command {
+    my ($target, @command) = @_;
+    my $lockf = $ENV{PI_WAKE_CHECK_TEST_LOCKF};
+    return $target =~ /^\d+$/ && !@command ? ($lockf // '/usr/bin/lockf', '-k', '-t', '0', $target) : ($lockf // '/usr/bin/lockf', '-k', '-s', '-n', '-t', '0', $target, @command)
+        if $^O eq 'darwin' || $lockf;
+    return $target =~ /^\d+$/ && !@command ? ('/usr/bin/flock', '-n', $target) : ('/usr/bin/flock', '-n', '-E', '75', $target, @command);
+}
+
+BEGIN {
+    if (($ARGV[0] // '') eq 'lock') {
+        shift @ARGV;
+        exec { (lock_command(@ARGV))[0] } lock_command(@ARGV) or die "cannot run the lock utility: $!\n";
+    }
+}
+
 BEGIN {
     my ($step, $group) = @ARGV;
     if (($step // '') =~ /^(?:presence|started|tick|publish)$/) {
@@ -96,11 +114,6 @@ sub read_retry {
     return defined $count ? $buffer : undef;
 }
 
-sub lock_command {
-    my ($target) = @_;
-    return $^O eq 'darwin' ? ('/usr/bin/lockf', '-k', '-t', '0', $target) : ('/usr/bin/flock', '-n', $target);
-}
-
 # Reads 0 when nothing arrived, the byte when the helper wrote, and undef at EOF: the helper is gone.
 sub poll_presence {
     my $bits = '';
@@ -142,6 +155,7 @@ $STEPS{job} = sub {
     my $gate = read_retry(5, 1);
     POSIX::close(5);
     exit 90 unless defined $gate && $gate eq 'G';
+    $ENV{WAKE_WHEN_TIMEOUT} = dirname(__FILE__) . '/timeout.pl';
     exec '/bin/bash', '--noprofile', '--norc', '-c', $command or die "exec command: $!\n";
 };
 
@@ -296,6 +310,22 @@ $STEPS{records} = sub {
 };
 
 $STEPS{clock} = sub { print $JSON->encode(sample()), "\n" };
+
+# Whether the lock utility can lock an open descriptor (macOS 15's lockf can; earlier ones can't). Prints yes or no.
+$STEPS{'lock-check'} = sub {
+    open(my $file, '+>', undef) or die "temporary file: $!\n";
+    my $high = (fcntl($file, F_DUPFD, 20) or die "dup: $!\n") + 0;
+    close $file;
+    move_fd($high, 9);
+    open(my $quiet, '>', '/dev/null') or die "/dev/null: $!\n";
+    my $child = fork // die "fork: $!\n";
+    if (!$child) {
+        open(STDOUT, '>&', $quiet) && open(STDERR, '>&', $quiet) or POSIX::_exit(127);
+        exec { (lock_command(9))[0] } lock_command(9) or POSIX::_exit(127);
+    }
+    waitpid($child, 0);
+    print $? == 0 ? "yes\n" : "no\n";
+};
 
 my $step = shift @ARGV // '';
 my $run = $STEPS{$step} or die "unknown step '$step'\n";

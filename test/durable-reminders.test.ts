@@ -97,6 +97,13 @@ test.each(["unsteered", "steered"] as const)("only new wake names register and o
 	try {
 		const toolNames = session.resourceLoader.getExtensions().extensions.flatMap(extension => [...extension.tools.keys()]);
 		assert.deepEqual(toolNames, [...replacements, "wake_when"]);
+		const tools = session.resourceLoader.getExtensions().extensions.flatMap(extension => [...extension.tools.values()]);
+		const description = (name: string) => (tools.find(tool => tool.definition.name === name)!.definition as { description: string }).description;
+		assert.match(description("wake_when"), /^Wake this session when a shell command exits, stops sending heartbeats, or times out\./);
+		assert.match(description("wake_when"), /Bound every blocking step with `timeout --foreground` if you have it\. Otherwise use `"\$WAKE_WHEN_TIMEOUT" <seconds> <command>`/);
+		assert.ok(!description("wake_when").includes("homebrew"), "No Homebrew path");
+		assert.match(description("list_wakes"), /left out\. Also lists your wake_when checks, with each one's progress and whether Pi has seen its wakes\.$/);
+		assert.match(description("cancel_wakes"), /schedule_wake\. Also stops wake_when checks, by ID or slug or with all: true; a stopped check reports its outcome here instead of waking you\.$/);
 		const messages = [
 			"schedule_reminder was renamed to schedule_wake. Retry with schedule_wake and the same arguments. No wake was scheduled.",
 			"list_reminders was renamed to list_wakes. Retry with list_wakes and the same arguments.",

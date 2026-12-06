@@ -6,6 +6,7 @@ import { Type } from "typebox";
 import { latestReminderRecords, MAX_LIVE_REMINDER_ROWS, recentReminderCalls, reminderIdsByCall, reminderType, type ReminderRecord } from "./records.ts";
 import { ReminderRedrawClock } from "./reminder-clock.ts";
 import { explainRetiredWake, explainRetiredWakes } from "./rename-errors.ts";
+import { humanDuration, humanTime } from "./time-text.ts";
 import { createWakeWhen } from "./wake-when.ts";
 import { renderReminderCancelCall, renderReminderCancelResult, renderReminderListCall, renderReminderListResult, renderReminderToolCall, renderReminderToolResult } from "./render.ts";
 
@@ -44,34 +45,6 @@ function reminderSlug(used: ReadonlySet<string>): string {
 	return `${stem}-${suffix}`;
 }
 
-/**
- * Formats a moment in the process time zone, with the time zone name the runtime's English locale data provides.
- * @example humanTime(new Date("2026-11-07T08:47:00Z")) // with TZ=Asia/Jerusalem: "Nov 7, 2026, 10:47am GMT+2"
- */
-function humanTime(moment: Date): string {
-	const parts = Object.fromEntries(
-		new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit", hour12: true, timeZoneName: "short" })
-			.formatToParts(moment)
-			.map((part) => [part.type, part.value]),
-	) as Record<Intl.DateTimeFormatPartTypes, string>;
-	return `${parts.month} ${parts.day}, ${parts.year}, ${parts.hour}:${parts.minute}${parts.dayPeriod.toLowerCase()} ${parts.timeZoneName}`;
-}
-
-/**
- * @example humanDuration(3665) // "1h, 1m and 5s"
- * @example humanDuration(2700) // "45m"
- * @example humanDuration(0) // "0s"
- */
-function humanDuration(totalSeconds: number): string {
-	const units = [
-		[Math.floor(totalSeconds / 3600), "h"],
-		[Math.floor((totalSeconds % 3600) / 60), "m"],
-		[totalSeconds % 60, "s"],
-	] as const;
-	const parts = units.filter(([count]) => count > 0).map(([count, unit]) => `${count}${unit}`);
-	if (parts.length === 0) return "0s";
-	return parts.length === 1 ? parts[0]! : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`;
-}
 
 const ownershipKey: unique symbol = Symbol.for("giladbarnea.pi-wake.owner");
 type ReminderOwners = WeakMap<ExtensionContext["sessionManager"], symbol>;
@@ -293,7 +266,7 @@ export function registerReminders(pi: ExtensionAPI, onPendingChanged?: PendingLi
 				renderShell: "self",
 				renderCall: (_args, theme, context) => renderReminderListCall(theme, context),
 				renderResult: (result, options, theme, context) => renderReminderListResult(result, options, theme, context),
-				description: "List your pending wakes in this session: ID, slug, and when each was armed and is due, in absolute and relative time. Delivered and cancelled wakes are left out.",
+				description: "List your pending wakes in this session: ID, slug, and when each was armed and is due, in absolute and relative time. Delivered and cancelled wakes are left out. Also lists your wake_when checks, with each one's progress and whether Pi has seen its wakes.",
 				parameters: Type.Object({}, { additionalProperties: false }),
 				async execute() {
 					const now = Date.now();
@@ -319,7 +292,7 @@ export function registerReminders(pi: ExtensionAPI, onPendingChanged?: PendingLi
 				renderShell: "self",
 				renderCall: (args, theme, context) => renderReminderCancelCall(args, theme, context),
 				renderResult: (result, options, theme, context) => renderReminderCancelResult(result, options, theme, context),
-				description: "Cancel your pending wakes in this session, by ID or slug, or all of them with all: true. Each result says cancelled, delivered or unknown; a cancelled one returns its message and wake time, so you can schedule it again with schedule_wake.",
+				description: "Cancel your pending wakes in this session, by ID or slug, or all of them with all: true. Each result says cancelled, delivered or unknown; a cancelled one returns its message and wake time, so you can schedule it again with schedule_wake. Also stops wake_when checks, by ID or slug or with all: true; a stopped check reports its outcome here instead of waking you.",
 				parameters: Type.Object({
 					reminders: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { minItems: 1, description: "Wake IDs or slugs to cancel" })),
 					all: Type.Optional(Type.Boolean({ description: "Cancel every pending wake. Leaving out reminders without all: true cancels nothing." })),

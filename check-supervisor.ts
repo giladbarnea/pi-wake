@@ -14,7 +14,6 @@ export const OVERDUE_GRACE_MS = 5_000;
 export const STARTUP_WINDOW_MS = 32_000;
 
 const PERL = "/usr/bin/perl";
-const darwin = process.platform === "darwin";
 const LOCK_BUSY = 75;
 
 /** A sample of the host's one sleep-inclusive elapsed clock (mach_continuous_time or CLOCK_BOOTTIME), tagged with its boot. */
@@ -78,11 +77,24 @@ export function prepareCheckDirectory(directory: string): void {
 	for (const name of ["supervisor.lock", "program.lock", "heartbeat.log", "output.log"]) fs.writeFileSync(path.join(directory, name), "", { flag: "wx" });
 }
 
-/** Puts `descriptor` on fd 9 of a short lock utility, which locks that open file description and exits. */
+/** Puts `descriptor` on fd 9 of a short lock utility (tool.pl's lock_command), which locks that open file description and exits. */
 function lockDescriptor(descriptor: number): void {
 	const stdio: StdioOptions = ["ignore", "ignore", "pipe", "ignore", "ignore", "ignore", "ignore", "ignore", "ignore", descriptor];
-	const run = darwin ? spawnSync("/usr/bin/lockf", ["-k", "-t", "0", "9"], { stdio }) : spawnSync("/usr/bin/flock", ["-n", "9"], { stdio });
+	const run = spawnSync(PERL, [TOOL, "lock", "9"], { stdio });
 	if (run.status !== 0) throw new Error(`Could not take the supervisor lock: ${run.stderr}`);
+}
+
+const lockSupport = new Map<string, boolean>();
+
+/** Whether this host's lock utility can lock an open descriptor; macOS's lockf can from macOS 15. Checked once per process. */
+export function lockSupported(): boolean {
+	const key = process.env.PI_WAKE_CHECK_TEST_LOCKF ?? "";
+	if (!lockSupport.has(key)) {
+		const run = spawnSync(PERL, [TOOL, "lock-check"], { encoding: "utf8" });
+		if (run.status !== 0) throw new Error(`Lock check failed: ${run.error?.message ?? run.stderr}`);
+		lockSupport.set(key, run.stdout.trim() === "yes");
+	}
+	return lockSupport.get(key)!;
 }
 
 /** Opens and locks supervisor.lock. Take it before publishing pending; the caller closes it right after spawnSupervisor. */
@@ -134,9 +146,7 @@ export type LockState = "free" | "busy";
 
 function lockProbe(lockfile: string, command: string[], cwd?: string) {
 	if (!fs.existsSync(lockfile)) throw new Error(`Missing lockfile ${lockfile}`);
-	const run = darwin
-		? spawnSync("/usr/bin/lockf", ["-k", "-s", "-n", "-t", "0", lockfile, ...command], { encoding: "utf8", cwd })
-		: spawnSync("/usr/bin/flock", ["-n", "-E", String(LOCK_BUSY), lockfile, ...command], { encoding: "utf8", cwd });
+	const run = spawnSync(PERL, [TOOL, "lock", lockfile, ...command], { encoding: "utf8", cwd });
 	if (run.status !== 0 && run.status !== LOCK_BUSY) throw new Error(`Lock probe failed on ${lockfile}: ${run.status} ${run.stderr}`);
 	return { state: (run.status === 0 ? "free" : "busy") as LockState, stdout: run.stdout };
 }
