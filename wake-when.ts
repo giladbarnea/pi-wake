@@ -235,6 +235,7 @@ export function createWakeWhen(pi: ExtensionAPI, host: WakeWhenHost) {
 
 	function reconcile(owned: number): void {
 		if (owned !== attachment || !context) return;
+		forgetSwept();
 		for (const check of expired.splice(0)) deliver(check, "outcome", "wake", text.facts("outcome-expired", { checkId: check.id, slug: check.slug, command: check.command, note: check.message, removedAfter: "14 days" }));
 		const open = unsettled();
 		// With nothing left to observe, stop polling; a new check starts the timer again.
@@ -272,8 +273,8 @@ export function createWakeWhen(pi: ExtensionAPI, host: WakeWhenHost) {
 		const now = readClock();
 		// Only armed checks running on this boot get a note: the others have no heartbeat or deadline to state.
 		const running = [...held.checks].flatMap((id) => {
-			const check = ledger.checks.get(id)!;
-			if (retired(wakeId(id, "outcome"))) return [];
+			const check = ledger.checks.get(id);
+			if (!check || retired(wakeId(id, "outcome"))) return [];
 			const observation = observeCheck(check.directory);
 			const heartbeat = observation.state === "running" ? observation.progress?.latest : undefined;
 			const started = observation.state === "running" ? observation.started : null;
@@ -299,7 +300,6 @@ export function createWakeWhen(pi: ExtensionAPI, host: WakeWhenHost) {
 		removeExpired();
 		sweepAbandoned(sessionId);
 		forgetSwept();
-		if (expired.length > 0) startTimer();
 		const open = unsettled();
 		if (open.length === 0) return;
 		pendingNotes = { checks: new Set(open.map((check) => check.id)), lastActivity: entries.at(-1)!.timestamp };
@@ -334,7 +334,10 @@ export function createWakeWhen(pi: ExtensionAPI, host: WakeWhenHost) {
 		}
 	}
 
-	/** Forgets checks whose folder is gone; one whose outcome was never delivered is queued for its outcome-expired wake. */
+	/**
+	 * Forgets checks whose folder is gone, before anything observes them; one whose outcome was never delivered is queued for its outcome-expired wake.
+	 * Another session can sweep a folder while this one stays attached, so it runs at attach, every reconcile round and every list or cancel.
+	 */
 	function forgetSwept(): void {
 		for (const check of [...ledger.checks.values()]) {
 			if (fs.existsSync(check.directory)) continue;
@@ -342,7 +345,13 @@ export function createWakeWhen(pi: ExtensionAPI, host: WakeWhenHost) {
 			settled.delete(check.id);
 			if (!retired(wakeId(check.id, "outcome"))) expired.push(check);
 		}
+		if (expired.length > 0) startTimer();
 	}
+
+	const presentChecks = (): CheckRecord[] => {
+		forgetSwept();
+		return [...ledger.checks.values()];
+	};
 
 	function detach(): void {
 		stopTimer();
@@ -457,7 +466,7 @@ export function createWakeWhen(pi: ExtensionAPI, host: WakeWhenHost) {
 
 	/** list_wakes rows: each check with its state, deadline and its wakes' delivery status. */
 	function list(): Record<string, unknown>[] {
-		return [...ledger.checks.values()].map((check) => {
+		return presentChecks().map((check) => {
 			const observation = observeCheck(check.directory);
 			const started = observation.state === "running" ? observation.started : readJson<Started>(path.join(check.directory, "started.json"));
 			return {
@@ -471,7 +480,7 @@ export function createWakeWhen(pi: ExtensionAPI, host: WakeWhenHost) {
 	}
 
 	function findChecks(identifier: string): CheckRecord[] {
-		return [...ledger.checks.values()].filter((check) => check.id === identifier || check.slug === identifier);
+		return presentChecks().filter((check) => check.id === identifier || check.slug === identifier);
 	}
 
 	/** Writes each stop request, then briefly waits for the real outcomes; a returned outcome retires its wake. */
@@ -504,7 +513,7 @@ export function createWakeWhen(pi: ExtensionAPI, host: WakeWhenHost) {
 		registerTool: () => pi.registerTool(tool),
 		list,
 		findChecks,
-		allChecks: () => [...ledger.checks.values()],
+		allChecks: presentChecks,
 		isRunning: (check: CheckRecord) => observeCheck(check.directory).state === "running",
 		cancel,
 		slugs: () => new Set([...ledger.checks.values()].map((check) => check.slug)),

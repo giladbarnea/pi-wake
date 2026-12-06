@@ -495,3 +495,56 @@ test("pendingWakeCount counts this session's pending schedule_wake records and c
 	assert.equal(pendingWakeCount(entries, "s"), 2);
 	assert.equal(pendingWakeCount([], "s"), 0);
 });
+
+/** Waits for a check's supervisor to exit, then backdates its result's decision time. */
+async function backdateResult(folder: string, days: number): Promise<void> {
+	const resultFile = path.join(folder, "result.json");
+	await waitFor(() => fs.existsSync(resultFile) && lockState(path.join(folder, "supervisor.lock")) === "free", "the supervisor to exit");
+	const result = JSON.parse(fs.readFileSync(resultFile, "utf8"));
+	fs.writeFileSync(resultFile, JSON.stringify({ ...result, decided: { ...result.decided, wallMs: Date.now() - days * DAY } }));
+}
+
+test("an attached owner whose delivered check another session sweeps still lists and cancels its wakes, and gets no extra wake", async () => {
+	const check = await armed("echo hb >&3; sleep 1; exit 0");
+	const logged: unknown[] = [];
+	const consoleError = console.error;
+	console.error = (...parts: unknown[]) => { logged.push(parts); };
+	try {
+		await waitFor(() => custom(check.manager, wakeSeenType).length > 0, "the outcome wake's receipt");
+		const folder = path.dirname(check.details.log);
+		await backdateResult(folder, 15);
+		assert.deepEqual(await unrelatedAttach(), []);
+		assert.equal(fs.existsSync(folder), false, "Swept while its owner stays attached");
+		check.faux.setResponses([fauxAssistantMessage([fauxToolCall("list_wakes", {})]), fauxAssistantMessage([fauxToolCall("cancel_wakes", { all: true })]), fauxAssistantMessage([fauxToolCall("cancel_wakes", { reminders: [check.details.slug] })]), ...noted()]);
+		await check.session.prompt("List, then cancel everything, then cancel the check by name.");
+		const replies = check.session.messages.flatMap((message) => message.role === "toolResult" && (message.toolName === "list_wakes" || message.toolName === "cancel_wakes") ? [message] : []);
+		assert.deepEqual(replies.map((reply) => [reply.toolName, reply.isError]), [["list_wakes", false], ["cancel_wakes", false], ["cancel_wakes", false]], JSON.stringify(replies.map((reply) => reply.content)));
+		assert.equal((replies[0]!.details as { checks?: unknown[] }).checks, undefined, "The swept check is no longer listed");
+		await Bun.sleep(2_500);
+		assert.deepEqual(wakeMessages(check.manager).map((entry) => (entry.details as { kind: string }).kind), ["outcome"], "A delivered outcome settles silently");
+		assert.deepEqual(check.errors, []);
+		assert.deepEqual(logged, [], "Nothing logged");
+	} finally {
+		console.error = consoleError;
+		await stopSession(check.session);
+	}
+}, 60_000);
+
+test("an owner reopened 15 days after its unseen outcome was decided gets the real outcome: no session sweeps its own folders", async () => {
+	const check = await armed("echo hb >&3; sleep 1; exit 0");
+	let session: Session | undefined;
+	try {
+		const file = check.manager.getSessionFile()!;
+		const folder = path.dirname(check.details.log);
+		await stopSession(check.session);
+		await backdateResult(folder, 15);
+		const reopened = SessionManager.open(file);
+		session = await startSession(check.directory, reopened, check.faux, check.errors);
+		const [wake] = await waitFor(() => wakeMessages(reopened).length > 0 && wakeMessages(reopened), "the outcome wake");
+		assert.equal(String(wake!.content).split("\n")[0], "wake_when outcome");
+		assert.equal(factsOf(wake!.content).cause, "exit");
+		assert.ok(fs.existsSync(folder), "The owner's own folder stays until seven days after it saw the outcome");
+	} finally {
+		if (session) await stopSession(session);
+	}
+}, 60_000);
