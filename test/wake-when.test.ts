@@ -204,6 +204,61 @@ test("a supervisor overdue past its deadline gets one diagnostic wake, kept acro
 	}
 }, 60_000);
 
+/** Logs each Pi-side `tool.pl clock` and `tool.pl records` run through PERL5OPT, for the duration of `run`. */
+async function countingPerl<T>(run: (calls: () => string[]) => Promise<T>): Promise<T> {
+	const directory = fs.mkdtempSync(path.join(root, "perl-log-"));
+	const log = path.join(directory, "calls");
+	fs.writeFileSync(log, "");
+	fs.writeFileSync(path.join(directory, "PiWakeCallLog.pm"), `package PiWakeCallLog;\nif (($ARGV[0] // '') =~ /^(?:clock|records)$/) { open(my $f, '>>', '${log}') or die; print $f "$ARGV[0]\\n"; close $f }\n1;\n`);
+	const previous = process.env.PERL5OPT;
+	process.env.PERL5OPT = `-I${directory} -MPiWakeCallLog`;
+	try {
+		return await run(() => fs.readFileSync(log, "utf8").split("\n").filter(Boolean));
+	} finally {
+		if (previous === undefined) delete process.env.PERL5OPT;
+		else process.env.PERL5OPT = previous;
+	}
+}
+
+test("once its checks settle, a session stops reading the clock and observing them, also after a restart", async () => {
+	await countingPerl(async (calls) => {
+		const check = await armed("echo hb >&3; sleep 0.5; exit 0");
+		let session = check.session;
+		try {
+			await waitFor(() => custom(check.manager, wakeSeenType).length > 0, "the seen receipt");
+			await Bun.sleep(3_000);
+			assert.ok(calls().includes("clock"), "The running check was reconciled with the clock");
+			const settled = calls().length;
+			await Bun.sleep(5_000);
+			assert.deepEqual(calls().slice(settled), [], "No clock read or observation after the check settled");
+			const file = check.manager.getSessionFile()!;
+			await stopSession(session);
+			session = await startSession(check.directory, SessionManager.open(file), check.faux, check.errors);
+			await Bun.sleep(5_000);
+			assert.deepEqual(calls().slice(settled), [], "A fresh attachment does not observe a check whose outcome was delivered");
+		} finally {
+			await stopSession(session);
+		}
+	});
+}, 40_000);
+
+test("a reattach note never rides along with its own check's outcome wake", async () => {
+	const check = await armed("while :; do echo hb >&3; sleep 0.2; done", 0.05);
+	let session: Session | undefined;
+	try {
+		const file = check.manager.getSessionFile()!;
+		await stopSession(check.session);
+		const reopened = SessionManager.open(file);
+		session = await startSession(check.directory, reopened, check.faux, check.errors);
+		await waitFor(() => custom(reopened, wakeSeenType).length > 0, "the timeout wake's receipt", 20_000);
+		await waitFor(() => session!.messages.at(-1)?.role === "assistant", "the wake's turn");
+		const kinds = wakeMessages(reopened).map((entry) => (entry.details as { kind: string }).kind);
+		assert.deepEqual(kinds, ["outcome"], "No stale 'still running' note on the outcome turn");
+	} finally {
+		if (session) await stopSession(session);
+	}
+}, 40_000);
+
 test("two checks ending together each get one wake and one receipt", async () => {
 	const directory = path.join(root, `session-${++directories}`);
 	fs.mkdirSync(directory);

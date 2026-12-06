@@ -151,13 +151,13 @@ export function createWakeWhen(pi: ExtensionAPI, host: WakeWhenHost) {
 		);
 	}
 
-	function reconcileCheck(check: CheckRecord, now: ClockSample): void {
+	function reconcileCheck(check: CheckRecord, now: () => ClockSample): void {
 		const observation = observeCheck(check.directory);
 		const outcome = wakeId(check.id, "outcome");
 		if (observation.state === "running") {
 			const tracker = trackers.get(check.id) ?? new OverdueTracker();
 			trackers.set(check.id, tracker);
-			const verdict = tracker.observe({ pollId, now, deadline: overdueDeadline(observation.started, check.launch), supervisorLock: "busy", hasResult: () => fs.existsSync(path.join(check.directory, "result.json")) });
+			const verdict = tracker.observe({ pollId, now: now(), deadline: overdueDeadline(observation.started, check.launch), supervisorLock: "busy", hasResult: () => fs.existsSync(path.join(check.directory, "result.json")) });
 			if (verdict === "overdue") deliver(check, "overdue", "wake", text.facts("overdue", { checkId: check.id, slug: check.slug, startupConfirmed: observation.started !== null, observedAt: new Date().toISOString(), lastHeartbeat: observation.progress?.latest ?? null }));
 			return;
 		}
@@ -173,16 +173,27 @@ export function createWakeWhen(pi: ExtensionAPI, host: WakeWhenHost) {
 		settled.add(check.id);
 	}
 
+	const unsettled = (): CheckRecord[] => [...ledger.checks.values()].filter((check) => !settled.has(check.id));
+
+	function stopTimer(): void {
+		clearInterval(timer);
+		timer = undefined;
+	}
+
 	function reconcile(owned: number): void {
 		if (owned !== attachment || !context) return;
+		const open = unsettled();
+		// With nothing left to observe, stop polling; a new check starts the timer again.
+		if (open.length === 0) return stopTimer();
 		pollId++;
-		const now = readClock();
-		for (const check of ledger.checks.values()) {
-			if (settled.has(check.id)) continue;
+		// One clock read per round, taken only when a running check needs it.
+		let sample: ClockSample | undefined;
+		const now = () => (sample ??= readClock());
+		for (const check of open) {
 			try {
 				reconcileCheck(check, now);
 			} catch (error) {
-				// Malformed or unreadable state is an observation failure, not a result: look again next round.
+				// Malformed or unreadable state, or a failed clock read, is an observation failure, not a result: look again next round.
 				console.error(`pi-wake: could not observe check ${check.slug}: ${(error as Error).message}`);
 			}
 		}
@@ -196,26 +207,30 @@ export function createWakeWhen(pi: ExtensionAPI, host: WakeWhenHost) {
 		setTimeout(() => reconcile(owned), 0).unref();
 	}
 
-	/** One note per still-running check, on the next turn, without starting one. */
-	function reattachNotes(entries: readonly SessionEntry[]): void {
-		const running = [...ledger.checks.values()].flatMap((check) => {
+	/** Reattach notes held for this attachment, rendered and injected by the next run's preflight. */
+	let pendingNotes: { checks: Set<string>; lastActivity: string | undefined } | undefined;
+
+	/** One message with a note per check that is still running and has no outcome wake yet; ended checks are dropped. */
+	function reattachMessage() {
+		const held = pendingNotes;
+		pendingNotes = undefined;
+		if (!held) return undefined;
+		const running = [...held.checks].flatMap((id) => {
+			const check = ledger.checks.get(id)!;
+			if (retired(wakeId(id, "outcome"))) return [];
 			const observation = observeCheck(check.directory);
-			return observation.state === "running" && observation.started ? [{ check, observation }] : [];
+			return observation.state === "running" && observation.started ? [{ check, observation, started: observation.started }] : [];
 		});
-		if (running.length === 0) return;
+		if (running.length === 0) return undefined;
 		const now = readClock();
-		const lastActivity = entries.at(-1)?.timestamp;
-		for (const { check, observation } of running) {
-			const started = observation.started!;
+		const notes = running.map(({ check, observation, started }) => {
 			const deadline = started.bootId === now.bootId ? wallAt(started.deadlineElapsedMs, now) : undefined;
-			pi.sendMessage({
-				customType: checkMessageType, display: true, details: { checkId: check.id, kind: "reattach" },
-				content: text.facts("reattach", {
-					checkId: check.id, slug: check.slug, lastActivity, now: iso(now.wallMs), lastHeartbeat: observation.progress?.latest ? iso(observation.progress.latest.wallMs) : null,
-					deadline: deadline?.toISOString(), remainingMs: deadline ? deadline.getTime() - now.wallMs : undefined,
-				}),
-			}, { deliverAs: "nextTurn" });
-		}
+			return text.facts("reattach", {
+				checkId: check.id, slug: check.slug, lastActivity: held.lastActivity, now: iso(now.wallMs), lastHeartbeat: observation.progress?.latest ? iso(observation.progress.latest.wallMs) : null,
+				deadline: deadline?.toISOString(), remainingMs: deadline ? deadline.getTime() - now.wallMs : undefined,
+			});
+		});
+		return { customType: checkMessageType, display: true, content: notes.join("\n\n"), details: { kind: "reattach", checkIds: running.map(({ check }) => check.id) } };
 	}
 
 	function attach(attached: ExtensionContext): void {
@@ -225,16 +240,19 @@ export function createWakeWhen(pi: ExtensionAPI, host: WakeWhenHost) {
 		sessionId = attached.sessionManager.getSessionId();
 		const entries = attached.sessionManager.getEntries();
 		ledger = checkLedger(entries, sessionId);
-		if (ledger.checks.size === 0) return;
-		reattachNotes(entries);
+		// A check whose outcome was already delivered or replied cannot be running: it is not observed again.
+		for (const check of ledger.checks.values()) if (retired(wakeId(check.id, "outcome"))) settled.add(check.id);
+		const open = unsettled();
+		if (open.length === 0) return;
+		pendingNotes = { checks: new Set(open.map((check) => check.id)), lastActivity: entries.at(-1)?.timestamp };
 		startTimer();
 	}
 
 	function detach(): void {
-		clearInterval(timer);
-		timer = undefined;
+		stopTimer();
 		attachment++;
 		context = undefined;
+		pendingNotes = undefined;
 		settled.clear();
 		trackers.clear();
 	}
@@ -248,7 +266,12 @@ export function createWakeWhen(pi: ExtensionAPI, host: WakeWhenHost) {
 		pi.appendEntry<WakeSeen>(wakeSeenType, { wakeId: id, seenAt: new Date().toISOString() });
 	}
 
-	pi.on("before_agent_start", (event) => receipt(event.messageType === "custom" ? event.message : undefined));
+	pi.on("before_agent_start", (event) => {
+		receipt(event.messageType === "custom" ? event.message : undefined);
+		if (!context) return undefined;
+		const message = reattachMessage();
+		return message ? { message } : undefined;
+	});
 	pi.on("message_start", (event) => receipt(event.message.role === "custom" ? event.message : undefined));
 
 	async function waitForArm(directory: string, signal: AbortSignal | undefined): Promise<ArmWait> {
@@ -291,7 +314,14 @@ export function createWakeWhen(pi: ExtensionAPI, host: WakeWhenHost) {
 				command: params.command, cwd: toolContext.cwd, timeoutMs: Math.round(params.timeoutMinutes * 60_000), message: params.message, launch,
 			};
 			fs.writeFileSync(path.join(directory, "spec.json"), JSON.stringify(check), { flag: "wx" });
-			const descriptor = lockSupervisor(directory);
+			let descriptor: number;
+			try {
+				descriptor = lockSupervisor(directory);
+			} catch (error) {
+				// Nothing is pending yet: leave no directory behind.
+				fs.rmSync(directory, { recursive: true });
+				throw error;
+			}
 			let authorize: () => Promise<void>;
 			try {
 				pi.appendEntry(checkType, check);
