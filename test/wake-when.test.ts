@@ -5,6 +5,8 @@ import * as path from "node:path";
 import { afterAll, setSystemTime, test } from "bun:test";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxProviderHandle } from "@earendil-works/pi-ai";
 import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager, type SessionEntry } from "@earendil-works/pi-coding-agent";
+import { lockState } from "../check-supervisor.ts";
+import { pendingWakeCount, reminderType } from "../records.ts";
 import { checkLedger, checkMessageType, checkType, processId, wakeRequestType, wakeSeenType, wakeStatus, type WakeRequest } from "../wake-when.ts";
 
 const extensionPath = path.resolve(import.meta.dir, "..", "index.ts");
@@ -370,4 +372,126 @@ test("a wake without a receipt is requested only in the process that sent it, ot
 	] as unknown as SessionEntry[];
 	const ledger = checkLedger(entries, "s");
 	assert.deepEqual([...ledger.requests.values()].map((request) => [request.wakeId, wakeStatus(request, ledger.seen, processId)]), [["c:outcome", "requested"], ["d:outcome", "unknown"], ["e:outcome", "seen"]]);
+});
+
+const checksRoot = () => path.join(process.env.PI_CODING_AGENT_DIR!, "pi-wake", "checks");
+const DAY = 24 * 60 * 60_000;
+
+/** A check folder as a supervisor leaves it, with every file's mtime and the result's decision time backdated. */
+function fixtureCheck(directory: string, { filesAgeDays, decidedAgeDays }: { filesAgeDays: number; decidedAgeDays?: number }): string {
+	fs.mkdirSync(directory, { recursive: true });
+	for (const name of ["supervisor.lock", "program.lock", "heartbeat.log", "output.log", "spec.json"]) fs.writeFileSync(path.join(directory, name), "");
+	if (decidedAgeDays !== undefined) fs.writeFileSync(path.join(directory, "result.json"), JSON.stringify({ cause: "exit", decided: { bootId: "b", elapsedMs: 0, wallMs: Date.now() - decidedAgeDays * DAY } }));
+	const mtime = new Date(Date.now() - filesAgeDays * DAY);
+	for (const name of fs.readdirSync(directory)) fs.utimesSync(path.join(directory, name), mtime, mtime);
+	return directory;
+}
+
+async function unrelatedAttach(): Promise<unknown[]> {
+	const directory = path.join(root, `session-${++directories}`);
+	fs.mkdirSync(directory);
+	const errors: unknown[] = [];
+	const session = await startSession(directory, SessionManager.create(directory, path.join(directory, "sessions")), fauxProvider({ models: [{ id: "faux-wake-when" }] }), errors);
+	await stopSession(session);
+	return errors;
+}
+
+test("any session's attach removes other sessions' idle check folders 14 days after they ended; younger, busy, malformed and symlinked ones stay", async () => {
+	const checks = checksRoot();
+	const sessionA = "019d0000-0000-7000-8000-00000000000a";
+	const sessionB = "019d0000-0000-7000-8000-00000000000b";
+	const outside = path.join(root, "outside-target");
+	const seenAt8 = fixtureCheck(path.join(checks, sessionA, "check-0000000a"), { filesAgeDays: 20, decidedAgeDays: 8 });
+	const unseenAt15 = fixtureCheck(path.join(checks, sessionA, "check-0000000b"), { filesAgeDays: 15, decidedAgeDays: 15 });
+	const unseenAt13 = fixtureCheck(path.join(checks, sessionA, "check-0000000d"), { filesAgeDays: 13, decidedAgeDays: 13 });
+	const malformed = fixtureCheck(path.join(checks, sessionA, "check-zz"), { filesAgeDays: 30, decidedAgeDays: 30 });
+	const lostAt15 = fixtureCheck(path.join(checks, sessionB, "check-0000000c"), { filesAgeDays: 15 });
+	const busy = fixtureCheck(path.join(checks, "019d0000-0000-7000-8000-00000000000c", "check-0000000e"), { filesAgeDays: 30, decidedAgeDays: 30 });
+	const badSession = fixtureCheck(path.join(checks, ".hidden", "check-00000010"), { filesAgeDays: 30, decidedAgeDays: 30 });
+	const target = fixtureCheck(path.join(outside, "check-0000000f"), { filesAgeDays: 30, decidedAgeDays: 30 });
+	fs.mkdirSync(path.join(checks, "019d0000-0000-7000-8000-00000000000d"));
+	fs.symlinkSync(target, path.join(checks, "019d0000-0000-7000-8000-00000000000d", "check-0000000f"));
+	fs.symlinkSync(outside, path.join(checks, "019d0000-0000-7000-8000-00000000000e"));
+	const holder = Bun.spawn(["/usr/bin/perl", path.resolve(import.meta.dir, "..", "check-supervisor", "tool.pl"), "lock", path.join(busy, "program.lock"), "/bin/sleep", "60"]);
+	try {
+		await Bun.sleep(300);
+		assert.deepEqual(await unrelatedAttach(), []);
+		const exists = (file: string) => fs.existsSync(file);
+		assert.deepEqual([seenAt8, unseenAt13, malformed, busy, badSession, target].map(exists), [true, true, true, true, true, true], "Younger, busy, malformed, badly named and symlink targets stay");
+		assert.deepEqual([unseenAt15, lostAt15].map(exists), [false, false], "Unseen and lost folders past 14 days are removed");
+		assert.equal(exists(path.join(checks, sessionB)), false, "The emptied session folder is removed");
+		assert.ok(fs.lstatSync(path.join(checks, "019d0000-0000-7000-8000-00000000000d", "check-0000000f")).isSymbolicLink(), "A symlinked check folder is left alone");
+		assert.ok(fs.lstatSync(path.join(checks, "019d0000-0000-7000-8000-00000000000e")).isSymbolicLink(), "A symlinked session folder is left alone");
+	} finally {
+		holder.kill();
+		await holder.exited;
+		for (const name of fs.readdirSync(checks)) if (name.startsWith("019d0000") || name === ".hidden") fs.rmSync(path.join(checks, name), { recursive: true, force: true });
+		fs.rmSync(outside, { recursive: true, force: true });
+	}
+}, 30_000);
+
+test("an owner opened after its unseen check was swept gets one outcome-expired wake that starts a turn, then nothing, also after reopening", async () => {
+	const check = await armed("echo hb >&3; sleep 1; exit 0");
+	let session: Session | undefined;
+	const logged: unknown[] = [];
+	const consoleError = console.error;
+	console.error = (...parts: unknown[]) => { logged.push(parts); };
+	try {
+		const file = check.manager.getSessionFile()!;
+		const folder = path.dirname(check.details.log);
+		await stopSession(check.session);
+		const resultFile = path.join(folder, "result.json");
+		const result = await waitFor(() => fs.existsSync(resultFile) && JSON.parse(fs.readFileSync(resultFile, "utf8")), "the result while Pi is down");
+		await waitFor(() => lockState(path.join(folder, "supervisor.lock")) === "free", "the supervisor to exit");
+		fs.writeFileSync(resultFile, JSON.stringify({ ...result, decided: { ...result.decided, wallMs: Date.now() - 15 * DAY } }));
+		assert.equal(pendingWakeCount(SessionManager.open(file).getEntries(), check.manager.getSessionId()), 1, "The undelivered outcome is pending");
+
+		assert.deepEqual(await unrelatedAttach(), []);
+		assert.equal(fs.existsSync(path.dirname(folder)), false, "Swept with its session folder");
+
+		const reopened = SessionManager.open(file);
+		const assistants = () => reopened.getEntries().filter((entry) => entry.type === "message" && entry.message.role === "assistant").length;
+		const before = assistants();
+		session = await startSession(check.directory, reopened, check.faux, check.errors);
+		const [wake] = await waitFor(() => wakeMessages(reopened).length > 0 && wakeMessages(reopened), "the expired wake");
+		assert.equal(String(wake!.content).split("\n")[0], "wake_when outcome-expired");
+		assert.deepEqual(factsOf(wake!.content), { checkId: check.details.checkId, slug: check.details.slug, command: "echo hb >&3; sleep 1; exit 0", note: "Check the build.", removedAfter: "14 days" });
+		await waitFor(() => assistants() > before, "the wake's turn");
+		await Bun.sleep(4_500);
+		assert.equal(wakeMessages(reopened).length, 1, "One expired wake, however many rounds run");
+		assert.equal(pendingWakeCount(reopened.getEntries(), check.manager.getSessionId()), 0);
+		await stopSession(session);
+		session = undefined;
+
+		await countingPerl(async (calls) => {
+			const again = SessionManager.open(file);
+			session = await startSession(check.directory, again, check.faux, check.errors);
+			await Bun.sleep(4_500);
+			assert.equal(wakeMessages(again).length, 1, "Reopening sends nothing more");
+			assert.deepEqual(calls(), [], "Nothing left to observe");
+		});
+		assert.deepEqual(check.errors, []);
+		assert.deepEqual(logged, [], "Nothing logged");
+	} finally {
+		console.error = consoleError;
+		if (session) await stopSession(session);
+	}
+}, 60_000);
+
+test("pendingWakeCount counts this session's pending schedule_wake records and checks whose outcome was neither woken nor replied", () => {
+	const custom = (customType: string, data: Record<string, unknown>) => ({ type: "custom", customType, data });
+	const entries = [
+		custom(reminderType, { sessionId: "s", id: "r1", state: "pending" }),
+		custom(reminderType, { sessionId: "s", id: "r2", state: "pending" }),
+		custom(reminderType, { sessionId: "s", id: "r2", state: "delivered" }),
+		custom(reminderType, { sessionId: "other", id: "r3", state: "pending" }),
+		custom(checkType, { sessionId: "s", id: "check-1" }),
+		custom(checkType, { sessionId: "s", id: "check-2" }),
+		custom(wakeRequestType, { sessionId: "s", wakeId: "check-2:outcome", processId: "an earlier process" }),
+		custom(checkType, { sessionId: "s", id: "check-3" }),
+		{ type: "message", timestamp: "", message: { role: "toolResult", isError: false, details: { checkOutcomes: ["check-3:outcome"] } } },
+		custom(checkType, { sessionId: "other", id: "check-4" }),
+	] as unknown as SessionEntry[];
+	assert.equal(pendingWakeCount(entries, "s"), 2);
+	assert.equal(pendingWakeCount([], "s"), 0);
 });
