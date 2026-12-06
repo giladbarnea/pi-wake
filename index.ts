@@ -6,6 +6,8 @@ import { Type } from "typebox";
 import { latestReminderRecords, MAX_LIVE_REMINDER_ROWS, recentReminderCalls, reminderIdsByCall, reminderType, type ReminderRecord } from "./records.ts";
 import { ReminderRedrawClock } from "./reminder-clock.ts";
 import { explainRetiredWake, explainRetiredWakes } from "./rename-errors.ts";
+import { humanDuration, humanTime } from "./time-text.ts";
+import { createWakeWhen } from "./wake-when.ts";
 import { renderReminderCancelCall, renderReminderCancelResult, renderReminderListCall, renderReminderListResult, renderReminderToolCall, renderReminderToolResult } from "./render.ts";
 
 type JsonRecord = Record<string, unknown>;
@@ -43,34 +45,6 @@ function reminderSlug(used: ReadonlySet<string>): string {
 	return `${stem}-${suffix}`;
 }
 
-/**
- * Formats a moment in the process time zone, with the time zone name the runtime's English locale data provides.
- * @example humanTime(new Date("2026-11-07T08:47:00Z")) // with TZ=Asia/Jerusalem: "Nov 7, 2026, 10:47am GMT+2"
- */
-function humanTime(moment: Date): string {
-	const parts = Object.fromEntries(
-		new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit", hour12: true, timeZoneName: "short" })
-			.formatToParts(moment)
-			.map((part) => [part.type, part.value]),
-	) as Record<Intl.DateTimeFormatPartTypes, string>;
-	return `${parts.month} ${parts.day}, ${parts.year}, ${parts.hour}:${parts.minute}${parts.dayPeriod.toLowerCase()} ${parts.timeZoneName}`;
-}
-
-/**
- * @example humanDuration(3665) // "1h, 1m and 5s"
- * @example humanDuration(2700) // "45m"
- * @example humanDuration(0) // "0s"
- */
-function humanDuration(totalSeconds: number): string {
-	const units = [
-		[Math.floor(totalSeconds / 3600), "h"],
-		[Math.floor((totalSeconds % 3600) / 60), "m"],
-		[totalSeconds % 60, "s"],
-	] as const;
-	const parts = units.filter(([count]) => count > 0).map(([count, unit]) => `${count}${unit}`);
-	if (parts.length === 0) return "0s";
-	return parts.length === 1 ? parts[0]! : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`;
-}
 
 const ownershipKey: unique symbol = Symbol.for("giladbarnea.pi-wake.owner");
 type ReminderOwners = WeakMap<ExtensionContext["sessionManager"], symbol>;
@@ -117,6 +91,8 @@ export function registerReminders(pi: ExtensionAPI, onPendingChanged?: PendingLi
 	/** This session's reminders by ID, restored from the session's records on every session start. */
 	const reminders = new Map<string, Reminder>();
 	let reminderCount = 0;
+	const reminderSlugs = (): string[] => [...reminders.values()].map((reminder) => reminder.slug);
+	const wakeWhen = createWakeWhen(pi, { newSlug: (checkSlugs) => reminderSlug(new Set([...reminderSlugs(), ...checkSlugs])) });
 
 	function publishPending(): void {
 		const view = pendingView!;
@@ -159,6 +135,7 @@ export function registerReminders(pi: ExtensionAPI, onPendingChanged?: PendingLi
 
 	function releaseOwner(): void {
 		clearTimers();
+		wakeWhen.detach();
 		reminderClock.stop();
 		reminderCallIds.clear();
 		liveReminderCalls.clear();
@@ -212,6 +189,7 @@ export function registerReminders(pi: ExtensionAPI, onPendingChanged?: PendingLi
 			if (reminder.state === "pending") armReminder(reminder);
 		}
 		publishPending();
+		wakeWhen.attach(context);
 	});
 
 	pi.on("session_tree", (_event, context) => {
@@ -266,7 +244,7 @@ export function registerReminders(pi: ExtensionAPI, onPendingChanged?: PendingLi
 					const delaySeconds = Math.round(delayMilliseconds / 1000);
 					const armedAt = new Date();
 					const wakeAt = new Date(armedAt.getTime() + delayMilliseconds);
-					const slug = reminderSlug(new Set([...reminders.values()].map((reminder) => reminder.slug)));
+					const slug = reminderSlug(new Set([...reminderSlugs(), ...wakeWhen.slugs()]));
 					const reminder: Reminder = { sessionId: context.sessionManager.getSessionId(), id: `reminder-${++reminderCount}`, slug, message: params.message, armedAt, wakeAt, state: "pending" };
 					reminders.set(reminder.id, reminder);
 					reminderCallIds.set(toolCallId, reminder.id);
@@ -288,11 +266,12 @@ export function registerReminders(pi: ExtensionAPI, onPendingChanged?: PendingLi
 				renderShell: "self",
 				renderCall: (_args, theme, context) => renderReminderListCall(theme, context),
 				renderResult: (result, options, theme, context) => renderReminderListResult(result, options, theme, context),
-				description: "List your pending wakes in this session: ID, slug, and when each was armed and is due, in absolute and relative time. Delivered and cancelled wakes are left out.",
+				description: "List your pending wakes in this session: ID, slug, and when each was armed and is due, in absolute and relative time. Delivered and cancelled wakes are left out. Also lists your wake_when checks, with each one's progress and whether Pi has seen its wakes.",
 				parameters: Type.Object({}, { additionalProperties: false }),
 				async execute() {
 					const now = Date.now();
 					const pending = [...reminders.values()].filter((reminder) => reminder.state === "pending").sort((first, second) => first.wakeAt.getTime() - second.wakeAt.getTime());
+					const checks = wakeWhen.allChecks().length > 0 ? { checks: wakeWhen.list() } : {};
 					return toolResult({
 						now: humanTime(new Date(now)),
 						reminders: pending.map((reminder) => ({
@@ -300,6 +279,7 @@ export function registerReminders(pi: ExtensionAPI, onPendingChanged?: PendingLi
 							armedAt: `${humanTime(reminder.armedAt)} (${humanDuration(Math.round((now - reminder.armedAt.getTime()) / 1000))} ago)`,
 							wakeAt: `${humanTime(reminder.wakeAt)} (in ${humanDuration(Math.max(0, Math.round((reminder.wakeAt.getTime() - now) / 1000)))})`,
 						})),
+						...checks,
 					});
 				},
 			}),
@@ -312,7 +292,7 @@ export function registerReminders(pi: ExtensionAPI, onPendingChanged?: PendingLi
 				renderShell: "self",
 				renderCall: (args, theme, context) => renderReminderCancelCall(args, theme, context),
 				renderResult: (result, options, theme, context) => renderReminderCancelResult(result, options, theme, context),
-				description: "Cancel your pending wakes in this session, by ID or slug, or all of them with all: true. Each result says cancelled, delivered or unknown; a cancelled one returns its message and wake time, so you can schedule it again with schedule_wake.",
+				description: "Cancel your pending wakes in this session, by ID or slug, or all of them with all: true. Each result says cancelled, delivered or unknown; a cancelled one returns its message and wake time, so you can schedule it again with schedule_wake. Also stops wake_when checks, by ID or slug or with all: true; a stopped check reports its outcome here instead of waking you.",
 				parameters: Type.Object({
 					reminders: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { minItems: 1, description: "Wake IDs or slugs to cancel" })),
 					all: Type.Optional(Type.Boolean({ description: "Cancel every pending wake. Leaving out reminders without all: true cancels nothing." })),
@@ -330,18 +310,26 @@ export function registerReminders(pi: ExtensionAPI, onPendingChanged?: PendingLi
 						}
 						return { id: reminder.id, slug: reminder.slug, result: reminder.state, ...(reminder.state === "cancelled" ? { message: reminder.message, wakeAt: humanTime(reminder.wakeAt) } : {}) };
 					};
-					const results = params.reminders
-						? params.reminders.map((identifier) => {
+					const matchesReminder = (identifier: string) => [...reminders.values()].some((reminder) => reminder.id === identifier || reminder.slug === identifier);
+					const checks = params.reminders
+						? params.reminders.filter((identifier) => !matchesReminder(identifier)).flatMap((identifier) => wakeWhen.findChecks(identifier))
+						: wakeWhen.allChecks().filter((check) => wakeWhen.isRunning(check));
+					const isCheck = (identifier: string) => checks.some((check) => check.id === identifier || check.slug === identifier);
+					const results: JsonRecord[] = params.reminders
+						? params.reminders.filter((identifier) => !isCheck(identifier)).map((identifier) => {
 							const matches = [...reminders.values()].filter((reminder) => reminder.id === identifier || reminder.slug === identifier);
 							const reminder = matches.find((candidate) => candidate.state === "pending") ?? matches.at(-1);
 							return reminder ? { reminder: identifier, ...cancel(reminder) } : { reminder: identifier, result: "unknown" };
 						})
 						: [...reminders.values()].filter((reminder) => reminder.state === "pending").map(cancel);
 					if (changed) remindersChanged();
-					return toolResult({ results });
+					if (checks.length === 0) return toolResult({ results });
+					const stopped = await wakeWhen.cancel(checks);
+					return toolResult({ results: [...results, ...stopped.results], checkOutcomes: stopped.checkOutcomes });
 				},
 			}),
 		);
+		wakeWhen.registerTool();
 	}
 }
 
