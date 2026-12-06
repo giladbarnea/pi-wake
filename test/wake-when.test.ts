@@ -1,0 +1,240 @@
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterAll, test } from "bun:test";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxProviderHandle } from "@earendil-works/pi-ai";
+import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager, type SessionEntry } from "@earendil-works/pi-coding-agent";
+import { checkLedger, checkMessageType, checkType, processId, wakeRequestType, wakeSeenType, wakeStatus, type WakeRequest } from "../wake-when.ts";
+
+const extensionPath = path.resolve(import.meta.dir, "..", "index.ts");
+const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-wake-when-"));
+const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+process.env.PI_CODING_AGENT_DIR = path.join(root, "agent");
+afterAll(() => {
+	if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+	else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+	fs.rmSync(root, { recursive: true, force: true });
+});
+let directories = 0;
+
+async function startSession(directory: string, sessionManager: SessionManager, faux: FauxProviderHandle, errors: unknown[]) {
+	const modelRuntime = await ModelRuntime.create({ authPath: path.join(directory, "auth.json"), modelsPath: null, refreshOnCreate: false });
+	modelRuntime.registerNativeProvider(faux.provider);
+	await modelRuntime.setRuntimeApiKey(faux.provider.id, "local-test");
+	const resourceLoader = new DefaultResourceLoader({ cwd: directory, agentDir: directory, additionalExtensionPaths: [extensionPath], noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true });
+	await resourceLoader.reload();
+	const { session } = await createAgentSession({
+		cwd: directory, agentDir: directory, model: faux.getModel(), modelRuntime, resourceLoader, sessionManager,
+		settingsManager: SettingsManager.inMemory({ compaction: { enabled: false } }),
+	});
+	await session.bindExtensions({ onError: (error) => errors.push(error) });
+	return session;
+}
+type Session = Awaited<ReturnType<typeof startSession>>;
+
+async function stopSession(session: Session): Promise<void> {
+	await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+	session.dispose();
+}
+
+async function waitFor<T>(read: () => T | undefined | false, label: string, milliseconds = 15_000): Promise<T> {
+	const deadline = performance.now() + milliseconds;
+	for (;;) {
+		const value = read();
+		if (value) return value;
+		assert.ok(performance.now() < deadline, `Timed out waiting for ${label}`);
+		await Bun.sleep(20);
+	}
+}
+
+const custom = <T>(manager: SessionManager, type: string): T[] => manager.getEntries().flatMap((entry) => entry.type === "custom" && entry.customType === type ? [entry.data as T] : []);
+const wakeMessages = (manager: SessionManager) => manager.getEntries().flatMap((entry) => entry.type === "custom_message" && entry.customType === checkMessageType ? [entry] : []);
+const factsOf = (content: unknown): Record<string, unknown> => JSON.parse(String(content).slice(String(content).indexOf("\n") + 1));
+const noted = () => Array.from({ length: 12 }, () => fauxAssistantMessage("Noted."));
+
+/** A persisted session with the extension, its faux provider, and the reply of one wake_when call. */
+async function armed(command: string, timeoutMinutes = 1) {
+	const directory = path.join(root, `session-${++directories}`);
+	fs.mkdirSync(directory);
+	const manager = SessionManager.create(directory, path.join(directory, "sessions"));
+	const faux = fauxProvider({ models: [{ id: "faux-wake-when" }] });
+	const errors: unknown[] = [];
+	const session = await startSession(directory, manager, faux, errors);
+	faux.setResponses([fauxAssistantMessage([fauxToolCall("wake_when", { command, timeoutMinutes, message: "Check the build." })]), ...noted()]);
+	await session.prompt("Arm a check.");
+	const result = session.messages.find((message) => message.role === "toolResult" && message.toolName === "wake_when");
+	assert.ok(result?.role === "toolResult", "wake_when replied");
+	return { directory, manager, faux, errors, session, result, details: result.details as Record<string, any> };
+}
+
+test("an armed check that exits wakes the session once with its wait value, output tail and log, and Pi sees the wake", async () => {
+	const check = await armed("echo checking; echo hb >&3; sleep 1; echo done; exit 3");
+	try {
+		assert.equal(check.result.isError, false);
+		assert.equal(check.details.state, "armed");
+		assert.match(check.details.log, /pi-wake\/checks\/.+\/output\.log$/);
+		const [wake] = await waitFor(() => wakeMessages(check.manager).length > 0 && wakeMessages(check.manager), "the exit wake");
+		const facts = factsOf(wake!.content);
+		assert.deepEqual([facts.cause, facts.waitValue, facts.outputTail, facts.log, facts.note], ["exit", 3, "checking\ndone\n", check.details.log, "Check the build."]);
+		await waitFor(() => custom(check.manager, wakeSeenType).length > 0, "the seen receipt");
+		await Bun.sleep(2_500);
+		assert.equal(wakeMessages(check.manager).length, 1, "One wake, however many reconciles run");
+		assert.equal(custom(check.manager, wakeRequestType).length, 1);
+		assert.equal(custom(check.manager, wakeSeenType).length, 1, "Preflight and message_start each saw the wake; one receipt");
+		assert.deepEqual(check.errors, []);
+	} finally {
+		await stopSession(check.session);
+	}
+}, 30_000);
+
+test("an outcome before the first heartbeat comes back in the tool reply and is not woken again", async () => {
+	const check = await armed("echo early; exit 5");
+	try {
+		assert.equal(check.details.state, "not-armed");
+		assert.deepEqual([check.details.outcome.cause, check.details.outcome.waitValue, check.details.outcome.outputTail], ["exit", 5, "early\n"]);
+		await Bun.sleep(4_500);
+		assert.equal(wakeMessages(check.manager).length, 0);
+		assert.equal(custom(check.manager, wakeRequestType).length, 0);
+	} finally {
+		await stopSession(check.session);
+	}
+}, 30_000);
+
+test("the deadline wakes an armed check with the timeout cause", async () => {
+	const check = await armed("echo hb >&3; sleep 60", 0.03);
+	try {
+		assert.equal(check.details.state, "armed");
+		const [wake] = await waitFor(() => wakeMessages(check.manager).length > 0 && wakeMessages(check.manager), "the timeout wake");
+		const facts = factsOf(wake!.content);
+		assert.deepEqual([facts.cause, facts.waitValue, facts.armed], ["timeout", undefined, true]);
+	} finally {
+		await stopSession(check.session);
+	}
+}, 30_000);
+
+test("a missing Perl module fails the call before anything is pending or started", async () => {
+	const previous = process.env.PERL5OPT;
+	process.env.PERL5OPT = "-MPiWakeMissingModule";
+	try {
+		const check = await armed("echo hb >&3; exit 0");
+		try {
+			assert.equal(check.result.isError, true);
+			assert.match(JSON.stringify(check.result.content), /PiWakeMissingModule/);
+			assert.equal(custom(check.manager, checkType).length, 0, "No pending check");
+			assert.ok(!fs.existsSync(path.join(process.env.PI_CODING_AGENT_DIR!, "pi-wake", "checks", check.manager.getSessionId())));
+		} finally {
+			await stopSession(check.session);
+		}
+	} finally {
+		if (previous === undefined) delete process.env.PERL5OPT;
+		else process.env.PERL5OPT = previous;
+	}
+}, 30_000);
+
+test("after a restart a running check gets one reattach note without a turn, and cancel returns its outcome instead of a wake", async () => {
+	const check = await armed("while :; do echo hb >&3; sleep 0.3; done", 5);
+	let session: Session | undefined;
+	try {
+		const file = check.manager.getSessionFile()!;
+		await stopSession(check.session);
+		const reopened = SessionManager.open(file);
+		session = await startSession(check.directory, reopened, check.faux, check.errors);
+		await Bun.sleep(500);
+		assert.equal(session.messages.filter((message) => message.role === "assistant").length, 2, "Reattaching does not start a turn");
+		check.faux.setResponses([fauxAssistantMessage([fauxToolCall("cancel_wakes", { reminders: [check.details.slug] })]), ...noted()]);
+		await session.prompt("Stop the check.");
+		const notes = wakeMessages(reopened).filter((entry) => (entry.details as { kind?: string }).kind === "reattach");
+		assert.equal(notes.length, 1, "The reattach note joined the next turn");
+		const facts = factsOf(notes[0]!.content);
+		assert.equal(facts.slug, check.details.slug);
+		assert.ok(Number(facts.remainingMs) > 4 * 60_000 && Number(facts.remainingMs) <= 5 * 60_000);
+		const cancelled = session.messages.findLast((message) => message.role === "toolResult" && message.toolName === "cancel_wakes");
+		const details = cancelled?.role === "toolResult" ? cancelled.details as { results: Array<Record<string, any>>; checkOutcomes: string[] } : undefined;
+		assert.deepEqual([details?.results[0]!.result, details?.results[0]!.outcome.cause], ["stopped", "cancel"]);
+		assert.deepEqual(details?.checkOutcomes, [`${check.details.checkId}:outcome`]);
+		await Bun.sleep(4_500);
+		assert.equal(wakeMessages(reopened).filter((entry) => (entry.details as { kind?: string }).kind === "outcome").length, 0, "The cancel reply carried the outcome");
+	} finally {
+		if (session) await stopSession(session);
+	}
+}, 40_000);
+
+test("an outcome decided while Pi was down wakes the resumed session with the supervisor's decision time, and a reload does not resend it", async () => {
+	const check = await armed("echo hb >&3; sleep 1; exit 0");
+	let session: Session | undefined;
+	try {
+		const file = check.manager.getSessionFile()!;
+		await stopSession(check.session);
+		const result = await waitFor(() => fs.existsSync(path.join(path.dirname(check.details.log), "result.json")) && JSON.parse(fs.readFileSync(path.join(path.dirname(check.details.log), "result.json"), "utf8")), "the result while Pi is down");
+		await Bun.sleep(1_000);
+		const reopened = SessionManager.open(file);
+		session = await startSession(check.directory, reopened, check.faux, check.errors);
+		const [wake] = await waitFor(() => wakeMessages(reopened).length > 0 && wakeMessages(reopened), "the late wake");
+		assert.equal(factsOf(wake!.content).decidedAt, new Date(result.decided.wallMs).toISOString());
+		await waitFor(() => custom(reopened, wakeSeenType).length > 0, "the seen receipt");
+		await session.reload();
+		await Bun.sleep(4_500);
+		assert.equal(wakeMessages(reopened).length, 1, "The one attempt is not repeated after /reload");
+	} finally {
+		if (session) await stopSession(session);
+	}
+}, 40_000);
+
+test("a supervisor overdue past its deadline gets one diagnostic wake, kept across /reload, and its later result wakes separately", async () => {
+	const check = await armed("while :; do echo hb >&3; sleep 0.2; done", 0.02);
+	const directory = path.dirname(check.details.log);
+	const rows = Bun.spawnSync(["/bin/ps", "-axww", "-o", "pid=,command="]).stdout.toString().trim().split("\n");
+	const supervisor = Number(rows.find((row) => row.includes("supervisor.sh") && row.includes(directory))!.trim().split(/\s+/)[0]);
+	try {
+		process.kill(supervisor, "SIGSTOP");
+		const kinds = () => wakeMessages(check.manager).map((entry) => (entry.details as { kind: string }).kind);
+		await waitFor(() => kinds().includes("overdue"), "the overdue diagnostic", 20_000);
+		assert.equal(fs.existsSync(path.join(directory, "result.json")), false, "Overdue is not a result");
+		await check.session.reload();
+		await Bun.sleep(5_000);
+		assert.deepEqual(kinds().filter((kind) => kind !== "reattach"), ["overdue"], "The new attachment's own two reconciles do not send it again");
+		process.kill(supervisor, "SIGCONT");
+		await waitFor(() => kinds().includes("outcome"), "the real result");
+		const outcome = wakeMessages(check.manager).find((entry) => (entry.details as { kind: string }).kind === "outcome")!;
+		assert.equal(factsOf(outcome.content).cause, "timeout");
+	} finally {
+		try { process.kill(supervisor, "SIGCONT"); } catch {}
+		await stopSession(check.session);
+	}
+}, 60_000);
+
+test("two checks ending together each get one wake and one receipt", async () => {
+	const directory = path.join(root, `session-${++directories}`);
+	fs.mkdirSync(directory);
+	const manager = SessionManager.create(directory, path.join(directory, "sessions"));
+	const faux = fauxProvider({ models: [{ id: "faux-wake-when" }] });
+	const errors: unknown[] = [];
+	const session = await startSession(directory, manager, faux, errors);
+	try {
+		const call = (name: string) => fauxToolCall("wake_when", { command: `echo hb >&3; while [ ! -e ${directory}/go ]; do sleep 0.05; done; echo ${name}`, timeoutMinutes: 1 });
+		faux.setResponses([fauxAssistantMessage([call("first"), call("second")]), ...noted()]);
+		await session.prompt("Arm two checks.");
+		fs.writeFileSync(path.join(directory, "go"), "");
+		await waitFor(() => custom<{ wakeId: string }>(manager, wakeSeenType).length === 2, "two receipts");
+		await Bun.sleep(2_500);
+		const requests = custom<WakeRequest>(manager, wakeRequestType);
+		assert.equal(requests.length, 2);
+		assert.deepEqual(custom<{ wakeId: string }>(manager, wakeSeenType).map((seen) => seen.wakeId).sort(), requests.map((request) => request.wakeId).sort());
+		assert.equal(wakeMessages(manager).length, 2);
+	} finally {
+		await stopSession(session);
+	}
+}, 30_000);
+
+test("a wake without a receipt is requested only in the process that sent it, otherwise unknown, and never seen", () => {
+	const entries = [
+		{ type: "custom", customType: wakeRequestType, data: { sessionId: "s", wakeId: "c:outcome", checkId: "c", kind: "outcome", delivery: "wake", requestedAt: "", processId, reportsSurvivor: false } },
+		{ type: "custom", customType: wakeRequestType, data: { sessionId: "s", wakeId: "d:outcome", checkId: "d", kind: "outcome", delivery: "wake", requestedAt: "", processId: "an earlier process", reportsSurvivor: false } },
+		{ type: "custom", customType: wakeRequestType, data: { sessionId: "s", wakeId: "e:outcome", checkId: "e", kind: "outcome", delivery: "wake", requestedAt: "", processId: "an earlier process", reportsSurvivor: false } },
+		{ type: "custom", customType: wakeSeenType, data: { wakeId: "e:outcome", seenAt: "" } },
+		{ type: "custom", customType: wakeRequestType, data: { sessionId: "other", wakeId: "f:outcome", checkId: "f", kind: "outcome", delivery: "wake", requestedAt: "", processId, reportsSurvivor: false } },
+	] as unknown as SessionEntry[];
+	const ledger = checkLedger(entries, "s");
+	assert.deepEqual([...ledger.requests.values()].map((request) => [request.wakeId, wakeStatus(request, ledger.seen, processId)]), [["c:outcome", "requested"], ["d:outcome", "unknown"], ["e:outcome", "seen"]]);
+});

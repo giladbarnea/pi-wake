@@ -89,6 +89,13 @@ test("an exit reports the command's own wait value, without claiming a signal", 
 	}));
 }, 20_000);
 
+test("a command that signals its own group cannot end the supervisor's steps", async () => {
+	const check = await startCheck("trap '' HUP TERM INT; echo hb >&3; for i in 1 2 3 4 5 6 7 8; do kill -TERM 0; kill -HUP 0; kill -INT 0; sleep 0.1; done; exit 4");
+	const result = await check.result();
+	assert.deepEqual([result.cause, result.detail, result.waitValue], ["exit", undefined, 4]);
+	await check.finished();
+}, 20_000);
+
 test("a heartbeat and an exit seen on the same tick save the arm receipt first", async () => {
 	const check = await startCheck("echo finishing >&3; echo done; exit 3", { tickMs: 500 });
 	const result = await check.result();
@@ -186,14 +193,15 @@ test("SIGKILL to the supervisor: the helper stops the group, and Pi sees an arme
 	assert.deepEqual(observeCheck(check.directory), { state: "lost", armed: true, startupConfirmed: true, programLockHeld: false, progress: JSON.parse(check.read("progress.json")!) });
 }, 20_000);
 
-test("the helper ignores HUP and TERM and holds neither lock", async () => {
+test("the helper ignores HUP, TERM and INT and holds neither lock", async () => {
 	const check = await startCheck("echo $$ > leader; echo hb >&3; sleep 60");
 	const group = await check.leader();
 	const helper = await waitFor(() => groupMembers(group).find((row) => row.command.includes("tool.pl job")), "the helper");
 	process.kill(helper.pid, "SIGHUP");
 	process.kill(helper.pid, "SIGTERM");
+	process.kill(helper.pid, "SIGINT");
 	await Bun.sleep(300);
-	assert.ok(groupMembers(group).some((row) => row.pid === helper.pid), "The helper survived HUP and TERM");
+	assert.ok(groupMembers(group).some((row) => row.pid === helper.pid), "The helper survived HUP, TERM and INT");
 	if (process.platform === "linux") {
 		const targets = fs.readdirSync(`/proc/${helper.pid}/fd`).map((fd) => { try { return fs.readlinkSync(`/proc/${helper.pid}/fd/${fd}`); } catch { return ""; } });
 		assert.ok(!targets.some((target) => target.endsWith(".lock")), `The helper holds no lock: ${targets.join(", ")}`);

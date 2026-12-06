@@ -6,9 +6,11 @@ use warnings;
 
 # Steps join the check's own process group first, before loading anything else, so the helper's group kill covers them.
 # A step whose group is already gone was started after the stop; it exits, except publication, which is short and must run.
+# Joined steps ignore HUP, TERM and INT, so a command that signals its own group cannot end them; the helper's stop is KILL.
 BEGIN {
     my ($step, $group) = @ARGV;
     if (($step // '') =~ /^(?:presence|started|tick|publish)$/) {
+        $SIG{HUP} = $SIG{TERM} = $SIG{INT} = 'IGNORE';
         require POSIX;
         POSIX::setpgid(0, $group) or $step eq 'publish' or die "group $group is gone: $!\n";
     }
@@ -143,10 +145,10 @@ $STEPS{job} = sub {
     exec '/bin/bash', '--noprofile', '--norc', '-c', $command or die "exec command: $!\n";
 };
 
-# Lifeline helper: ignores HUP and TERM, holds only the lifeline reader and presence writer, and kills its whole group at EOF.
+# Lifeline helper: ignores HUP, TERM and INT, holds only the lifeline reader and presence writer, and kills its whole group at EOF.
 sub helper {
     my ($directory, $group) = @_;
-    $SIG{HUP} = $SIG{TERM} = 'IGNORE';
+    $SIG{HUP} = $SIG{TERM} = $SIG{INT} = 'IGNORE';
     POSIX::close($_) for 3, 4, 5;
     open(STDIN, '<', '/dev/null') && open(STDOUT, '>', '/dev/null') && open(STDERR, '>&', \*STDOUT) or POSIX::_exit(111);
     POSIX::write(11, 'R', 1) == 1 or POSIX::_exit(111);

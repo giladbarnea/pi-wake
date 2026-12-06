@@ -96,7 +96,7 @@ test.each(["unsteered", "steered"] as const)("only new wake names register and o
 	const replacements = ["schedule_wake", "list_wakes", "cancel_wakes"];
 	try {
 		const toolNames = session.resourceLoader.getExtensions().extensions.flatMap(extension => [...extension.tools.keys()]);
-		assert.deepEqual(toolNames, replacements);
+		assert.deepEqual(toolNames, [...replacements, "wake_when"]);
 		const messages = [
 			"schedule_reminder was renamed to schedule_wake. Retry with schedule_wake and the same arguments. No wake was scheduled.",
 			"list_reminders was renamed to list_wakes. Retry with list_wakes and the same arguments.",

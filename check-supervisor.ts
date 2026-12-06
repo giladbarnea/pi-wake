@@ -68,7 +68,7 @@ export interface SupervisorSpec {
 
 export function readClock(): ClockSample {
 	const run = spawnSync(PERL, [TOOL, "clock"], { encoding: "utf8" });
-	if (run.status !== 0) throw new Error(`Clock read failed: ${run.stderr}`);
+	if (run.status !== 0) throw new Error(`Clock read failed: ${run.error?.message ?? run.stderr}`);
 	return JSON.parse(run.stdout) as ClockSample;
 }
 
@@ -151,7 +151,7 @@ function readJson<T>(file: string): T | null {
 }
 
 export type CheckObservation =
-	| { state: "result"; result: CheckResult; progress: Progress | null; /** The supervisor is gone and a program-lock holder remained. */ survivor: boolean }
+	| { state: "result"; result: CheckResult; progress: Progress | null; /** The supervisor exited, so the program lock was probed. */ cleanupObserved: boolean; /** A program-lock holder remained after the supervisor exited. */ survivor: boolean }
 	| { state: "running"; progress: Progress | null; started: Started | null }
 	| { state: "lost"; armed: boolean; startupConfirmed: boolean; programLockHeld: boolean; progress: Progress | null };
 
@@ -162,11 +162,11 @@ export function observeCheck(directory: string): CheckObservation {
 	if (probe.state === "busy") {
 		const result = readJson<CheckResult>(file("result.json"));
 		const progress = readJson<Progress>(file("progress.json"));
-		return result ? { state: "result", result, progress, survivor: false } : { state: "running", progress, started: readJson<Started>(file("started.json")) };
+		return result ? { state: "result", result, progress, cleanupObserved: false, survivor: false } : { state: "running", progress, started: readJson<Started>(file("started.json")) };
 	}
 	const records = JSON.parse(probe.stdout) as { result: CheckResult | null; progress: Progress | null };
 	const programLockHeld = lockState(file("program.lock")) === "busy";
-	if (records.result) return { state: "result", result: records.result, progress: records.progress, survivor: programLockHeld };
+	if (records.result) return { state: "result", result: records.result, progress: records.progress, cleanupObserved: true, survivor: programLockHeld };
 	return { state: "lost", armed: records.progress?.arm != null, startupConfirmed: fs.existsSync(file("started.json")), programLockHeld, progress: records.progress };
 }
 
