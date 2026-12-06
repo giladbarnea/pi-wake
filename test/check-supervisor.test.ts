@@ -93,6 +93,13 @@ test("$WAKE_WHEN_TIMEOUT stops a slow step inside the command's group, passes ex
 	const check = await startCheck([
 		"echo $$ > leader",
 		`"$WAKE_WHEN_TIMEOUT" 0.5 sh -c 'ps -o pgid= -p $$ > step-group; sleep 30'; echo "slow=$?"`,
+		// Like a Go program or Bash 3.2's read -t: the step ignores or resets SIGALRM, and the helper still stops it with TERM.
+		"before=$(/usr/bin/perl -MTime::HiRes=time -e 'print time')",
+		`"$WAKE_WHEN_TIMEOUT" 0.5 /usr/bin/perl -e '$SIG{ALRM} = "IGNORE"; alarm 1; sleep 30'; echo "ignores-alarm=$?"`,
+		`/usr/bin/perl -MTime::HiRes=time -e 'printf "ignores-alarm-took=%.1f\\n", time - $ARGV[0]' "$before"`,
+		// A step that ignores TERM too gets KILL after the grace period.
+		`"$WAKE_WHEN_TIMEOUT" 0.5 /usr/bin/perl -e '$SIG{ALRM} = $SIG{TERM} = "IGNORE"; sleep 30'; echo "ignores-term=$?"`,
+		`"$WAKE_WHEN_TIMEOUT" 5 sh -c 'kill -TERM $$'; echo "signalled=$?"`,
 		`"$WAKE_WHEN_TIMEOUT" 5 sh -c 'exit 7'; echo "exit=$?"`,
 		`"$WAKE_WHEN_TIMEOUT" 5 no-such-command-for-wake-when; echo "missing=$?"`,
 		`"$WAKE_WHEN_TIMEOUT" 5; echo "usage=$?"`,
@@ -100,12 +107,16 @@ test("$WAKE_WHEN_TIMEOUT stops a slow step inside the command's group, passes ex
 	const group = await check.leader();
 	const result = await check.result();
 	assert.equal(result.cause, "exit");
-	assert.match(result.outputTail, /slow=142\n/, "SIGALRM ended the slow step");
+	assert.match(result.outputTail, /slow=124\n/, "A timed-out step reports 124, as timeout does");
+	assert.match(result.outputTail, /ignores-alarm=124\n/, "TERM stops a step that ignores SIGALRM");
+	assert.ok(Number(/ignores-alarm-took=([\d.]+)/.exec(result.outputTail)![1]) < 1.5, "TERM, not the later KILL, stopped it");
+	assert.match(result.outputTail, /ignores-term=124\n/, "KILL stops a step that ignores TERM");
+	assert.match(result.outputTail, /signalled=143\n/, "A step killed by a signal reports 128 + the signal");
 	assert.match(result.outputTail, /exit=7\n/);
 	assert.match(result.outputTail, /cannot run no-such-command-for-wake-when: .+\nmissing=127\n/);
 	assert.match(result.outputTail, /usage=125\n/);
 	assert.equal(Number(check.read("step-group")), group, "The bounded step ran in the command's own process group");
-	assert.ok(result.decided.elapsedMs - JSON.parse(check.read("started.json")!).elapsedMs < 3_000, "The 30-second sleep was cut at half a second");
+	assert.ok(result.decided.elapsedMs - JSON.parse(check.read("started.json")!).elapsedMs < 6_000, "Three 30-second steps were each cut within half a second plus the grace");
 }, 20_000);
 
 test("a lock utility without the descriptor form is refused, and the real one is accepted", () => {

@@ -86,9 +86,10 @@ function lockDescriptor(descriptor: number): void {
 
 const lockSupport = new Map<string, boolean>();
 
-/** Whether this host's lock utility can lock an open descriptor; macOS's lockf can from macOS 15. Checked once per process. */
+/** Whether macOS's lockf can lock an open descriptor, which it can from macOS 15. Checked once per process; Linux's flock always can. */
 export function lockSupported(): boolean {
 	const key = process.env.PI_WAKE_CHECK_TEST_LOCKF ?? "";
+	if (process.platform !== "darwin" && !key) return true;
 	if (!lockSupport.has(key)) {
 		const run = spawnSync(PERL, [TOOL, "lock-check"], { encoding: "utf8" });
 		if (run.status !== 0) throw new Error(`Lock check failed: ${run.error?.message ?? run.stderr}`);

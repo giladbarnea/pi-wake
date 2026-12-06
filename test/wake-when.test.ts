@@ -183,14 +183,16 @@ test("an outcome decided while Pi was down wakes the resumed session with the su
 }, 40_000);
 
 test("a supervisor overdue past its deadline gets one diagnostic wake, kept across /reload, and its later result wakes separately", async () => {
-	const check = await armed("while :; do echo hb >&3; sleep 0.2; done", 0.02);
+	const check = await armed("while :; do echo hb >&3; sleep 0.2; done", 0.1);
 	const directory = path.dirname(check.details.log);
 	const rows = Bun.spawnSync(["/bin/ps", "-axww", "-o", "pid=,command="]).stdout.toString().trim().split("\n");
 	const supervisor = Number(rows.find((row) => row.includes("supervisor.sh") && row.includes(directory))!.trim().split(/\s+/)[0]);
 	try {
 		process.kill(supervisor, "SIGSTOP");
 		const kinds = () => wakeMessages(check.manager).map((entry) => (entry.details as { kind: string }).kind);
-		await waitFor(() => kinds().includes("overdue"), "the overdue diagnostic", 20_000);
+		await waitFor(() => kinds().includes("overdue"), "the overdue diagnostic", 30_000);
+		const overdue = factsOf(wakeMessages(check.manager).find((entry) => (entry.details as { kind: string }).kind === "overdue")!.content);
+		assert.deepEqual(Object.keys(overdue.lastHeartbeat as object).sort(), ["at", "text"], "The same heartbeat shape as an outcome wake");
 		assert.equal(fs.existsSync(path.join(directory, "result.json")), false, "Overdue is not a result");
 		await check.session.reload();
 		await Bun.sleep(5_000);
@@ -199,6 +201,8 @@ test("a supervisor overdue past its deadline gets one diagnostic wake, kept acro
 		await waitFor(() => kinds().includes("outcome"), "the real result");
 		const outcome = wakeMessages(check.manager).find((entry) => (entry.details as { kind: string }).kind === "outcome")!;
 		assert.equal(factsOf(outcome.content).cause, "timeout");
+		const gaps = (factsOf(outcome.content).observationGaps ?? []) as Array<Record<string, string>>;
+		assert.ok(gaps.length > 0 && gaps.every((gap) => !Number.isNaN(Date.parse(gap.from)) && Date.parse(gap.to) > Date.parse(gap.from)), `Observation gaps as wall times: ${JSON.stringify(gaps)}`);
 	} finally {
 		try { process.kill(supervisor, "SIGCONT"); } catch {}
 		await stopSession(check.session);
@@ -279,7 +283,7 @@ test("on a Mac whose lockf cannot lock an open file, wake_when refuses before an
 	}
 }, 30_000);
 
-test("seven days after its outcome was delivered, a check's folder is removed on attach; running, undelivered and newer checks are kept", async () => {
+test("seven days after Pi saw its outcome, a check's folder is removed on attach; running, unseen and newer checks are kept", async () => {
 	const directory = path.join(root, `session-${++directories}`);
 	fs.mkdirSync(directory);
 	const manager = SessionManager.create(directory, path.join(directory, "sessions"));
@@ -291,39 +295,44 @@ test("seven days after its outcome was delivered, a check's folder is removed on
 	let session = await startSession(directory, manager, faux, errors);
 	const folders = () => fs.readdirSync(path.join(process.env.PI_CODING_AGENT_DIR!, "pi-wake", "checks", manager.getSessionId())).sort();
 	const replies = () => session.messages.flatMap((message) => message.role === "toolResult" && message.toolName === "wake_when" ? [message.details as { checkId: string }] : []);
+	let runningCheck: string | undefined;
 	try {
-		faux.setResponses([fauxAssistantMessage([call("echo hb >&3; exit 0"), call("exit 4"), call("while :; do echo hb >&3; sleep 0.2; done", 60 * 24 * 30)]), ...noted()]);
-		await session.prompt("Arm three checks.");
-		const [woken, replied, running] = replies().map((reply) => reply.checkId);
-		await waitFor(() => custom<WakeRequest>(manager, wakeRequestType).some((request) => request.checkId === woken), "the first check's wake");
+		faux.setResponses([fauxAssistantMessage([call("echo hb >&3; exit 0"), call("exit 4"), call("while :; do echo hb >&3; sleep 0.2; done", 60 * 24 * 30), call("echo hb >&3; exit 0")]), ...noted()]);
+		await session.prompt("Arm four checks.");
+		const [woken, replied, running, unseen] = replies().map((reply) => reply.checkId);
+		runningCheck = running;
+		const seenFor = (id: string) => custom<{ wakeId: string }>(manager, wakeSeenType).some((seen) => seen.wakeId === `${id}:outcome`);
+		await waitFor(() => seenFor(woken!) && seenFor(unseen!), "both woken checks seen");
 		setSystemTime(new Date(start + 2 * day));
 		faux.setResponses([fauxAssistantMessage([call("echo hb >&3; exit 0")]), ...noted()]);
 		await session.prompt("Arm a newer check.");
 		const newer = replies().at(-1)!.checkId;
 		await waitFor(() => custom<WakeRequest>(manager, wakeRequestType).some((request) => request.checkId === newer), "the newer check's wake");
-		assert.deepEqual(folders(), [woken, replied, running, newer].sort());
+		assert.deepEqual(folders(), [woken, replied, running, unseen, newer].sort());
 		const file = manager.getSessionFile()!;
 		await stopSession(session);
+		// As if Pi died before the receipt: the wake was requested but never seen.
+		fs.writeFileSync(file, fs.readFileSync(file, "utf8").split("\n").filter((line) => !(line.includes(wakeSeenType) && line.includes(`${unseen}:outcome`))).join("\n"));
 
 		setSystemTime(new Date(start + 7 * day - 60_000));
 		session = await startSession(directory, SessionManager.open(file), faux, errors);
 		await Bun.sleep(500);
-		assert.deepEqual(folders(), [woken, replied, running, newer].sort(), "Not yet seven days");
+		assert.deepEqual(folders(), [woken, replied, running, unseen, newer].sort(), "Not yet seven days");
 		await stopSession(session);
 
 		setSystemTime(new Date(start + 7 * day + 60_000));
 		const reopened = SessionManager.open(file);
 		session = await startSession(directory, reopened, faux, errors);
-		await waitFor(() => folders().length === 2, "the old folders to go");
-		assert.deepEqual(folders(), [running, newer].sort(), "Only the delivered checks older than seven days were removed");
+		await waitFor(() => folders().length === 3, "the old folders to go");
+		assert.deepEqual(folders(), [running, unseen, newer].sort(), "Only seen or replied outcomes older than seven days were removed");
 		faux.setResponses([fauxAssistantMessage([fauxToolCall("list_wakes", {})]), ...noted()]);
 		await session.prompt("List.");
 		const listed = session.messages.findLast((message) => message.role === "toolResult" && message.toolName === "list_wakes");
-		assert.deepEqual((listed?.role === "toolResult" ? (listed.details as { checks: Array<{ id: string }> }).checks.map((row) => row.id) : []).sort(), [running, newer].sort(), "Removed checks are no longer listed");
+		assert.deepEqual((listed?.role === "toolResult" ? (listed.details as { checks: Array<{ id: string }> }).checks.map((row) => row.id) : []).sort(), [running, unseen, newer].sort(), "Removed checks are no longer listed");
 		assert.deepEqual(errors, []);
 	} finally {
 		setSystemTime();
-		fs.writeFileSync(path.join(process.env.PI_CODING_AGENT_DIR!, "pi-wake", "checks", manager.getSessionId(), replies()[2]!.checkId, "cancel"), "");
+		if (runningCheck) fs.writeFileSync(path.join(process.env.PI_CODING_AGENT_DIR!, "pi-wake", "checks", manager.getSessionId(), runningCheck, "cancel"), "");
 		await stopSession(session);
 	}
 }, 60_000);

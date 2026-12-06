@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { defineTool, getAgentDir, type ExtensionAPI, type ExtensionContext, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { lockState, lockSupervisor, lockSupported, observeCheck, OverdueTracker, overdueDeadline, prepareCheckDirectory, readClock, spawnSupervisor, type CheckObservation, type CheckResult, type ClockSample, type Progress, type Started } from "./check-supervisor.ts";
+import { lockState, lockSupervisor, lockSupported, observeCheck, OverdueTracker, overdueDeadline, prepareCheckDirectory, readClock, spawnSupervisor, type CheckObservation, type CheckResult, type ClockSample, type Heartbeat, type Progress, type Started } from "./check-supervisor.ts";
 import { humanDuration, humanTime } from "./time-text.ts";
 import * as text from "./wake-when-text.ts";
 
@@ -17,6 +17,7 @@ export const checkMessageType = "pi-wake-check-message";
 export const RECONCILE_MS = 2_000;
 /** A check's folder is removed this long after its outcome was delivered. */
 export const RETENTION_MS = 7 * 24 * 60 * 60_000;
+const CHECK_ID = /^check-[0-9a-f]{8}$/;
 const ARM_POLL_MS = 100;
 const CANCEL_WAIT_MS = 3_000;
 
@@ -66,7 +67,8 @@ export const wakeId = (checkId: string, kind: WakeKind): string => `${checkId}:$
 export interface Ledger {
 	checks: Map<string, CheckRecord>;
 	requests: Map<string, WakeRequest>;
-	seen: Set<string>;
+	/** Wake IDs Pi saw, with when. */
+	seen: Map<string, string>;
 	/** Wake IDs whose facts a saved tool reply already carried, with when that reply was saved. */
 	replied: Map<string, string>;
 }
@@ -76,11 +78,11 @@ export interface Ledger {
  * @example checkLedger([], "s").checks.size // 0
  */
 export function checkLedger(entries: readonly SessionEntry[], sessionId: string): Ledger {
-	const ledger: Ledger = { checks: new Map(), requests: new Map(), seen: new Set(), replied: new Map() };
+	const ledger: Ledger = { checks: new Map(), requests: new Map(), seen: new Map(), replied: new Map() };
 	for (const entry of entries) {
 		if (entry.type === "custom" && entry.customType === checkType && (entry.data as CheckRecord).sessionId === sessionId) ledger.checks.set((entry.data as CheckRecord).id, entry.data as CheckRecord);
 		if (entry.type === "custom" && entry.customType === wakeRequestType && (entry.data as WakeRequest).sessionId === sessionId) ledger.requests.set((entry.data as WakeRequest).wakeId, entry.data as WakeRequest);
-		if (entry.type === "custom" && entry.customType === wakeSeenType) ledger.seen.add((entry.data as WakeSeen).wakeId);
+		if (entry.type === "custom" && entry.customType === wakeSeenType) ledger.seen.set((entry.data as WakeSeen).wakeId, (entry.data as WakeSeen).seenAt);
 		if (entry.type === "message" && entry.message.role === "toolResult" && !entry.message.isError) {
 			for (const id of (entry.message.details as { checkOutcomes?: string[] } | undefined)?.checkOutcomes ?? []) ledger.replied.set(id, entry.timestamp);
 		}
@@ -92,7 +94,7 @@ export function checkLedger(entries: readonly SessionEntry[], sessionId: string)
  * Seen once Pi preflighted the wake or took it into a run. Without a receipt it stays requested only while the sending process lives.
  * @example wakeStatus({ wakeId: "w", processId: "a" } as WakeRequest, new Set(), "b") // "unknown"
  */
-export function wakeStatus(request: WakeRequest, seen: ReadonlySet<string>, currentProcess: string): WakeStatus {
+export function wakeStatus(request: WakeRequest, seen: ReadonlyMap<string, string>, currentProcess: string): WakeStatus {
 	if (seen.has(request.wakeId)) return "seen";
 	return request.processId === currentProcess ? "requested" : "unknown";
 }
@@ -100,6 +102,7 @@ export function wakeStatus(request: WakeRequest, seen: ReadonlySet<string>, curr
 /** Wall time of an elapsed-clock instant, projected from a sample on the same boot. */
 const wallAt = (elapsedMs: number, sample: Pick<ClockSample, "elapsedMs" | "wallMs">): Date => new Date(sample.wallMs + elapsedMs - sample.elapsedMs);
 const iso = (wallMs: number): string => new Date(wallMs).toISOString();
+const heartbeatFacts = (heartbeat: Heartbeat | null | undefined) => (heartbeat ? { at: iso(heartbeat.wallMs), text: heartbeat.text } : null);
 
 function readJson<T>(file: string): T | null {
 	return fs.existsSync(file) ? (JSON.parse(fs.readFileSync(file, "utf8")) as T) : null;
@@ -108,13 +111,14 @@ function readJson<T>(file: string): T | null {
 function outcomeFacts(check: CheckRecord, observation: Extract<CheckObservation, { state: "result" | "lost" }>, survivor: boolean): Record<string, unknown> {
 	const common = { checkId: check.id, slug: check.slug, command: check.command, note: check.message, log: path.join(check.directory, "output.log") };
 	if (observation.state === "lost") {
-		return { ...common, cause: "supervisor-lost", observedAt: new Date().toISOString(), armed: observation.armed, startupConfirmed: observation.startupConfirmed, programLockHeld: observation.programLockHeld, lastHeartbeat: observation.progress?.latest ?? null };
+		return { ...common, cause: "supervisor-lost", observedAt: new Date().toISOString(), armed: observation.armed, startupConfirmed: observation.startupConfirmed, programLockHeld: observation.programLockHeld, lastHeartbeat: heartbeatFacts(observation.progress?.latest) };
 	}
 	const result: CheckResult = observation.result;
 	return {
 		...common, cause: result.cause, detail: result.detail, waitValue: result.waitValue, waitNote: result.waitNote, decidedAt: iso(result.decided.wallMs),
-		armed: result.arm !== null, lastHeartbeat: result.latestHeartbeat && { at: iso(result.latestHeartbeat.wallMs), text: result.latestHeartbeat.text },
-		observationGaps: result.observationGaps.length > 0 ? result.observationGaps : undefined, storageError: result.storageError,
+		armed: result.arm !== null, lastHeartbeat: heartbeatFacts(result.latestHeartbeat),
+		observationGaps: result.observationGaps.length > 0 ? result.observationGaps.map((gap) => ({ from: wallAt(gap.fromElapsedMs, result.decided).toISOString(), to: wallAt(gap.toElapsedMs, result.decided).toISOString() })) : undefined,
+		storageError: result.storageError,
 		survivor: survivor || undefined, outputTruncated: result.outputTruncated, outputTail: result.outputTail,
 	};
 }
@@ -161,7 +165,7 @@ export function createWakeWhen(pi: ExtensionAPI, host: WakeWhenHost) {
 			const tracker = trackers.get(check.id) ?? new OverdueTracker();
 			trackers.set(check.id, tracker);
 			const verdict = tracker.observe({ pollId, now: now(), deadline: overdueDeadline(observation.started, check.launch), supervisorLock: "busy", hasResult: () => fs.existsSync(path.join(check.directory, "result.json")) });
-			if (verdict === "overdue") deliver(check, "overdue", "wake", text.facts("overdue", { checkId: check.id, slug: check.slug, startupConfirmed: observation.started !== null, observedAt: new Date().toISOString(), lastHeartbeat: observation.progress?.latest ?? null }));
+			if (verdict === "overdue") deliver(check, "overdue", "wake", text.facts("overdue", { checkId: check.id, slug: check.slug, startupConfirmed: observation.started !== null, observedAt: new Date().toISOString(), lastHeartbeat: heartbeatFacts(observation.progress?.latest) }));
 			return;
 		}
 		if (liveCalls.has(check.id)) return;
@@ -252,29 +256,28 @@ export function createWakeWhen(pi: ExtensionAPI, host: WakeWhenHost) {
 		startTimer();
 	}
 
-	/** When the check's outcome reached the session: its wake request, or the tool reply that carried it. */
+	/** When Pi got the check's outcome: the seen receipt of its wake, or the saved tool reply that carried it. A wake without a receipt never counts. */
 	function deliveredAt(check: CheckRecord): number | undefined {
 		const outcome = wakeId(check.id, "outcome");
-		const at = ledger.requests.get(outcome)?.requestedAt ?? ledger.replied.get(outcome);
+		const at = ledger.seen.get(outcome) ?? ledger.replied.get(outcome);
 		return at === undefined ? undefined : Date.parse(at);
 	}
 
 	/**
-	 * Removes the folders of checks whose outcome was delivered at least seven days ago, and forgets them for this attachment.
-	 * Runs once per attachment, off the reconcile path; only this session's own folders, and never one whose program lock is still held.
+	 * Removes the folders of checks whose outcome Pi got at least seven days ago, and forgets them for this attachment.
+	 * Runs once per attachment, off the reconcile path; only this session's own well-formed folders, and never one whose program lock is still held.
 	 */
 	function removeExpired(): void {
 		const cutoff = Date.now() - RETENTION_MS;
 		const root = path.join(getAgentDir(), "pi-wake", "checks", sessionId);
 		for (const check of [...ledger.checks.values()]) {
 			const delivered = deliveredAt(check);
-			if (delivered === undefined || delivered > cutoff || check.directory !== path.join(root, check.id)) continue;
-			ledger.checks.delete(check.id);
-			settled.delete(check.id);
-			if (!fs.existsSync(check.directory)) continue;
+			if (delivered === undefined || delivered > cutoff || !CHECK_ID.test(check.id) || check.directory !== path.join(root, check.id)) continue;
 			try {
-				if (lockState(path.join(check.directory, "program.lock")) === "busy") continue;
-				fs.rmSync(check.directory, { recursive: true });
+				if (fs.existsSync(check.directory) && lockState(path.join(check.directory, "program.lock")) === "busy") continue;
+				fs.rmSync(check.directory, { recursive: true, force: true });
+				ledger.checks.delete(check.id);
+				settled.delete(check.id);
 			} catch (error) {
 				console.error(`pi-wake: could not remove the folder of check ${check.slug}: ${(error as Error).message}`);
 			}
@@ -295,8 +298,9 @@ export function createWakeWhen(pi: ExtensionAPI, host: WakeWhenHost) {
 		if (!context || message?.customType !== checkMessageType) return;
 		const id = (message.details as { wakeId?: string } | undefined)?.wakeId;
 		if (!id || ledger.seen.has(id)) return;
-		ledger.seen.add(id);
-		pi.appendEntry<WakeSeen>(wakeSeenType, { wakeId: id, seenAt: new Date().toISOString() });
+		const seenAt = new Date().toISOString();
+		ledger.seen.set(id, seenAt);
+		pi.appendEntry<WakeSeen>(wakeSeenType, { wakeId: id, seenAt });
 	}
 
 	pi.on("before_agent_start", (event) => {
