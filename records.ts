@@ -1,4 +1,5 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import { checkLedger, wakeId } from "./wake-when.ts";
 
 export interface ReminderRecord {
 	sessionId: string;
@@ -65,4 +66,12 @@ export function latestReminderRecords(entries: readonly SessionEntry[], sessionI
 	return new Map(entries
 		.flatMap((entry) => entry.type === "custom" && entry.customType === reminderType && (entry.data as ReminderRecord).sessionId === sessionId ? [entry.data as ReminderRecord] : [])
 		.map((record) => [record.id, record]));
+}
+
+/** Wakes this session still owes when opened again: pending schedule_wake records plus wake_when checks whose outcome was not yet delivered. @example pendingWakeCount([], "s") // 0 */
+export function pendingWakeCount(entries: readonly SessionEntry[], sessionId: string): number {
+	const reminders = [...latestReminderRecords(entries, sessionId).values()].filter(({ state }) => state === "pending").length;
+	const ledger = checkLedger(entries, sessionId);
+	const checks = [...ledger.checks.keys()].filter((id) => !ledger.requests.has(wakeId(id, "outcome")) && !ledger.replied.has(wakeId(id, "outcome"))).length;
+	return reminders + checks;
 }

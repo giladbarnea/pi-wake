@@ -17,7 +17,11 @@ export const checkMessageType = "pi-wake-check-message";
 export const RECONCILE_MS = 2_000;
 /** A check's folder is removed this long after its outcome was delivered. */
 export const RETENTION_MS = 7 * 24 * 60 * 60_000;
+/** Any session's attach removes another session's idle check folder this long after its result was decided or, without a result, after its last write. */
+export const ABANDONED_MS = 14 * 24 * 60 * 60_000;
 const CHECK_ID = /^check-[0-9a-f]{8}$/;
+/** Pi's own session ID shape (assertValidSessionId). */
+const SESSION_ID = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
 const ARM_POLL_MS = 100;
 const CANCEL_WAIT_MS = 3_000;
 
@@ -123,6 +127,46 @@ function outcomeFacts(check: CheckRecord, observation: Extract<CheckObservation,
 	};
 }
 
+const isDirectory = (file: string): boolean => fs.lstatSync(file).isDirectory();
+
+/** When a check folder last mattered: its result's decision time, otherwise its newest file's mtime. */
+function lastActivity(directory: string): number {
+	const result = readJson<CheckResult>(path.join(directory, "result.json"));
+	if (result) return result.decided.wallMs;
+	return Math.max(...fs.readdirSync(directory).map((name) => fs.lstatSync(path.join(directory, name)).mtimeMs));
+}
+
+/**
+ * Removes other sessions' check folders idle for ABANDONED_MS, then their emptied session folders.
+ * Runs once per attachment. Only real `checks/<sessionId>/<checkId>` folders qualify, locks are probed only past the age cutoff, and a held lock keeps the folder.
+ */
+function sweepAbandoned(ownSessionId: string): void {
+	const root = path.join(getAgentDir(), "pi-wake", "checks");
+	if (!fs.existsSync(root)) return;
+	const cutoff = Date.now() - ABANDONED_MS;
+	for (const owner of fs.readdirSync(root)) {
+		const ownerDirectory = path.join(root, owner);
+		if (owner === ownSessionId || !SESSION_ID.test(owner)) continue;
+		try {
+			if (!isDirectory(ownerDirectory)) continue;
+			for (const id of fs.readdirSync(ownerDirectory)) sweepFolder(path.join(ownerDirectory, id), cutoff);
+			if (fs.readdirSync(ownerDirectory).length === 0) fs.rmdirSync(ownerDirectory);
+		} catch (error) {
+			console.error(`pi-wake: could not sweep the check folders in ${ownerDirectory}: ${(error as Error).message}`);
+		}
+	}
+}
+
+function sweepFolder(directory: string, cutoff: number): void {
+	try {
+		if (!CHECK_ID.test(path.basename(directory)) || !isDirectory(directory) || lastActivity(directory) > cutoff) return;
+		if (lockState(path.join(directory, "supervisor.lock")) === "busy" || lockState(path.join(directory, "program.lock")) === "busy") return;
+		fs.rmSync(directory, { recursive: true, force: true });
+	} catch (error) {
+		console.error(`pi-wake: could not sweep the check folder ${directory}: ${(error as Error).message}`);
+	}
+}
+
 export interface WakeWhenHost {
 	/** A fresh slug, distinct from every wake and check slug in this session. */
 	newSlug(checkSlugs: ReadonlySet<string>): string;
@@ -142,6 +186,8 @@ export function createWakeWhen(pi: ExtensionAPI, host: WakeWhenHost) {
 	/** Checks with nothing left to observe in this attachment. */
 	const settled = new Set<string>();
 	const trackers = new Map<string, OverdueTracker>();
+	/** Checks whose folder another session swept before their outcome was delivered: each gets one outcome-expired wake. */
+	let expired: CheckRecord[] = [];
 
 	const retired = (id: string): boolean => ledger.requests.has(id) || ledger.replied.has(id);
 
@@ -189,6 +235,8 @@ export function createWakeWhen(pi: ExtensionAPI, host: WakeWhenHost) {
 
 	function reconcile(owned: number): void {
 		if (owned !== attachment || !context) return;
+		forgetSwept();
+		for (const check of expired.splice(0)) deliver(check, "outcome", "wake", text.facts("outcome-expired", { checkId: check.id, slug: check.slug, command: check.command, note: check.message, removedAfter: "14 days" }));
 		const open = unsettled();
 		// With nothing left to observe, stop polling; a new check starts the timer again.
 		if (open.length === 0) return stopTimer();
@@ -225,8 +273,8 @@ export function createWakeWhen(pi: ExtensionAPI, host: WakeWhenHost) {
 		const now = readClock();
 		// Only armed checks running on this boot get a note: the others have no heartbeat or deadline to state.
 		const running = [...held.checks].flatMap((id) => {
-			const check = ledger.checks.get(id)!;
-			if (retired(wakeId(id, "outcome"))) return [];
+			const check = ledger.checks.get(id);
+			if (!check || retired(wakeId(id, "outcome"))) return [];
 			const observation = observeCheck(check.directory);
 			const heartbeat = observation.state === "running" ? observation.progress?.latest : undefined;
 			const started = observation.state === "running" ? observation.started : null;
@@ -250,6 +298,8 @@ export function createWakeWhen(pi: ExtensionAPI, host: WakeWhenHost) {
 		// A check whose outcome was already delivered or replied cannot be running: it is not observed again.
 		for (const check of ledger.checks.values()) if (retired(wakeId(check.id, "outcome"))) settled.add(check.id);
 		removeExpired();
+		sweepAbandoned(sessionId);
+		forgetSwept();
 		const open = unsettled();
 		if (open.length === 0) return;
 		pendingNotes = { checks: new Set(open.map((check) => check.id)), lastActivity: entries.at(-1)!.timestamp };
@@ -284,11 +334,31 @@ export function createWakeWhen(pi: ExtensionAPI, host: WakeWhenHost) {
 		}
 	}
 
+	/**
+	 * Forgets checks whose folder is gone, before anything observes them; one whose outcome was never delivered is queued for its outcome-expired wake.
+	 * Another session can sweep a folder while this one stays attached, so it runs at attach, every reconcile round and every list or cancel.
+	 */
+	function forgetSwept(): void {
+		for (const check of [...ledger.checks.values()]) {
+			if (fs.existsSync(check.directory)) continue;
+			ledger.checks.delete(check.id);
+			settled.delete(check.id);
+			if (!retired(wakeId(check.id, "outcome"))) expired.push(check);
+		}
+		if (expired.length > 0) startTimer();
+	}
+
+	const presentChecks = (): CheckRecord[] => {
+		forgetSwept();
+		return [...ledger.checks.values()];
+	};
+
 	function detach(): void {
 		stopTimer();
 		attachment++;
 		context = undefined;
 		pendingNotes = undefined;
+		expired = [];
 		settled.clear();
 		trackers.clear();
 	}
@@ -396,7 +466,7 @@ export function createWakeWhen(pi: ExtensionAPI, host: WakeWhenHost) {
 
 	/** list_wakes rows: each check with its state, deadline and its wakes' delivery status. */
 	function list(): Record<string, unknown>[] {
-		return [...ledger.checks.values()].map((check) => {
+		return presentChecks().map((check) => {
 			const observation = observeCheck(check.directory);
 			const started = observation.state === "running" ? observation.started : readJson<Started>(path.join(check.directory, "started.json"));
 			return {
@@ -410,7 +480,7 @@ export function createWakeWhen(pi: ExtensionAPI, host: WakeWhenHost) {
 	}
 
 	function findChecks(identifier: string): CheckRecord[] {
-		return [...ledger.checks.values()].filter((check) => check.id === identifier || check.slug === identifier);
+		return presentChecks().filter((check) => check.id === identifier || check.slug === identifier);
 	}
 
 	/** Writes each stop request, then briefly waits for the real outcomes; a returned outcome retires its wake. */
@@ -443,7 +513,7 @@ export function createWakeWhen(pi: ExtensionAPI, host: WakeWhenHost) {
 		registerTool: () => pi.registerTool(tool),
 		list,
 		findChecks,
-		allChecks: () => [...ledger.checks.values()],
+		allChecks: presentChecks,
 		isRunning: (check: CheckRecord) => observeCheck(check.directory).state === "running",
 		cancel,
 		slugs: () => new Set([...ledger.checks.values()].map((check) => check.slug)),

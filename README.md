@@ -44,6 +44,6 @@ Use the new tool names in scripts and `--tools` or `--exclude-tools` selectors. 
 
 The command sends a heartbeat line to file descriptor 3 at least every 30 seconds (`echo checking >&3`). A check that goes 32 seconds without one is stopped as stalled. To bound a blocking step inside the check, use `timeout --foreground` where it exists, or `"$WAKE_WHEN_TIMEOUT" <seconds> <command>`, which the tool provides everywhere.
 
-`list_wakes` also shows checks, and `cancel_wakes` also stops them. Pi keeps each check's folder, with its records and full log, under `~/.pi/agent/pi-wake/checks/`, and removes it seven days after the check's outcome was delivered.
+`list_wakes` also shows checks, and `cancel_wakes` also stops them. Pi keeps each check's folder, with its records and full log, under `~/.pi/agent/pi-wake/checks/`, and removes it seven days after the check's outcome was delivered. Any session removes another session's check folder 14 days after the check ended; if that outcome was never delivered, the owner gets one wake saying it expired when it next opens.
 
 **Requires** macOS 15 (Sequoia) or newer, or Linux with `flock` (util-linux), and the system Perl (`/usr/bin/perl` with Time::HiRes, JSON::PP and Encode). On an older Mac, `wake_when` refuses up front; the other tools work everywhere.
