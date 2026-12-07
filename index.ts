@@ -334,8 +334,5 @@ export function registerReminders(pi: ExtensionAPI, onPendingChanged?: PendingLi
 }
 
 export default function (pi: ExtensionAPI): void {
-	const childMarker = process.env.PI_SIMPLE_TEAM_CHILD;
-	const teammate = childMarker === "1" || childMarker === String(process.pid);
-	if (teammate && process.env.PI_SIMPLE_TEAM_CAN_MANAGE_OWN_TEAMS !== "1") return;
 	registerReminders(pi);
 }
