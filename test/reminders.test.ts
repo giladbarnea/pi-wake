@@ -675,3 +675,24 @@ describe("durable reminders", () => {
 		}
 	});
 });
+
+describe("registration", () => {
+	test("a plain Simple Team teammate gets all four wake tools", async () => {
+		const saved = { child: process.env.PI_SIMPLE_TEAM_CHILD, manage: process.env.PI_SIMPLE_TEAM_CAN_MANAGE_OWN_TEAMS };
+		process.env.PI_SIMPLE_TEAM_CHILD = "1";
+		process.env.PI_SIMPLE_TEAM_CAN_MANAGE_OWN_TEAMS = "0";
+		try {
+			const host = new ExtensionHost();
+			try {
+				assert.deepEqual([...host.tools.keys()].sort(), ["cancel_wakes", "list_wakes", "schedule_wake", "wake_when"]);
+			} finally {
+				await host.shutdown();
+			}
+		} finally {
+			for (const [name, value] of [["PI_SIMPLE_TEAM_CHILD", saved.child], ["PI_SIMPLE_TEAM_CAN_MANAGE_OWN_TEAMS", saved.manage]] as const) {
+				if (value === undefined) delete process.env[name];
+				else process.env[name] = value;
+			}
+		}
+	});
+});
