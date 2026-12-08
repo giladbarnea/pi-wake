@@ -6,7 +6,8 @@ import { Type } from "typebox";
 import { latestReminderRecords, MAX_LIVE_REMINDER_ROWS, recentReminderCalls, reminderIdsByCall, reminderType, type ReminderRecord } from "./records.ts";
 import { ReminderRedrawClock } from "./reminder-clock.ts";
 import { explainRetiredWake, explainRetiredWakes } from "./rename-errors.ts";
-import { humanDuration, humanTime } from "./time-text.ts";
+import { humanDayTime, humanDuration, humanTime } from "./time-text.ts";
+import { MAX_WAKE_MINUTES, wakeAtTime } from "./wake-at.ts";
 import { createWakeWhen } from "./wake-when.ts";
 import { renderReminderCancelCall, renderReminderCancelResult, renderReminderListCall, renderReminderListResult, renderReminderToolCall, renderReminderToolResult } from "./render.ts";
 
@@ -236,14 +237,15 @@ export function registerReminders(pi: ExtensionAPI, onPendingChanged?: PendingLi
 					return id ? reminders.get(id)?.state ?? "gone" : "gone";
 				}, () => liveReminderCalls.has(context.toolCallId)),
 				parameters: Type.Object({
-					delayMinutes: Type.Number({ exclusiveMinimum: 0, maximum: 35_791, description: "Minutes until this session wakes" }),
+					delayMinutes: Type.Optional(Type.Number({ exclusiveMinimum: 0, maximum: MAX_WAKE_MINUTES, description: "Minutes until this session wakes" })),
+					at: Type.Optional(Type.String({ description: "When this session wakes, instead of delayMinutes: a local date-time like 2026-12-08 12:00 (this machine's time zone), or an ISO time with an offset like 2026-12-09T10:00+01:00" })),
 					message: Type.String({ minLength: 1, description: "Custom message that wakes you" }),
 				}, { additionalProperties: false }),
 				async execute(toolCallId, params, _signal, _onUpdate, context) {
-					const delayMilliseconds = params.delayMinutes * 60_000;
-					const delaySeconds = Math.round(delayMilliseconds / 1000);
+					if ((params.at === undefined) === (params.delayMinutes === undefined)) throw new Error("Pass exactly one of at (a date-time) or delayMinutes (minutes from now) to schedule_wake. No wake was scheduled.");
 					const armedAt = new Date();
-					const wakeAt = new Date(armedAt.getTime() + delayMilliseconds);
+					const wakeAt = params.at === undefined ? new Date(armedAt.getTime() + params.delayMinutes! * 60_000) : wakeAtTime(params.at, armedAt);
+					const delaySeconds = Math.round((wakeAt.getTime() - armedAt.getTime()) / 1000);
 					const slug = reminderSlug(new Set([...reminderSlugs(), ...wakeWhen.slugs()]));
 					const reminder: Reminder = { sessionId: context.sessionManager.getSessionId(), id: `reminder-${++reminderCount}`, slug, message: params.message, armedAt, wakeAt, state: "pending" };
 					reminders.set(reminder.id, reminder);
@@ -252,7 +254,7 @@ export function registerReminders(pi: ExtensionAPI, onPendingChanged?: PendingLi
 					armReminder(reminder);
 					publishPending();
 					return {
-						content: [{ type: "text" as const, text: `Scheduled wake ${slug}: It's ${humanTime(armedAt)} now. This session will wake in ${delaySeconds} seconds (${humanDuration(delaySeconds)}) at ${humanTime(wakeAt)}.` }],
+						content: [{ type: "text" as const, text: `Scheduled wake ${slug}: It's ${humanDayTime(armedAt)} now. This session will wake in ${delaySeconds} seconds (${humanDuration(delaySeconds)}) at ${humanDayTime(wakeAt)}.` }],
 						details: { scheduledAt: wakeAt.toISOString(), message: params.message, slug },
 					};
 				},

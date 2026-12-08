@@ -142,19 +142,19 @@ describe("schedule_wake", () => {
 		{
 			now: "2026-11-07T08:47:00Z",
 			delayMinutes: 3665 / 60,
-			armed: "It's Nov 7, 2026, 10:47am GMT+2 now. This session will wake in 3665 seconds (1h, 1m and 5s) at Nov 7, 2026, 11:48am GMT+2.",
+			armed: "It's Sat, Nov 7, 2026, 10:47am GMT+2 now. This session will wake in 3665 seconds (1h, 1m and 5s) at Sat, Nov 7, 2026, 11:48am GMT+2.",
 		},
 		{
 			now: "2026-07-07T23:30:00Z",
 			delayMinutes: 45,
-			armed: "It's Jul 8, 2026, 2:30am GMT+3 now. This session will wake in 2700 seconds (45m) at Jul 8, 2026, 3:15am GMT+3.",
+			armed: "It's Wed, Jul 8, 2026, 2:30am GMT+3 now. This session will wake in 2700 seconds (45m) at Wed, Jul 8, 2026, 3:15am GMT+3.",
 		},
 		{
 			now: "2026-11-07T21:59:30Z",
 			delayMinutes: 0.5,
-			armed: "It's Nov 7, 2026, 11:59pm GMT+2 now. This session will wake in 30 seconds (30s) at Nov 8, 2026, 12:00am GMT+2.",
+			armed: "It's Sat, Nov 7, 2026, 11:59pm GMT+2 now. This session will wake in 30 seconds (30s) at Sun, Nov 8, 2026, 12:00am GMT+2.",
 		},
-	])("arming at $now tells the agent the local time, the delay and the wake time", async ({ now, delayMinutes, armed }) => {
+	])("arming at $now tells the agent the local time with its weekday, the delay and the wake time", async ({ now, delayMinutes, armed }) => {
 		await atLocalTime("Asia/Jerusalem", now, async () => {
 			const host = new ExtensionHost();
 			try {
@@ -221,6 +221,19 @@ describe("schedule_wake", () => {
 		await host.shutdown();
 	});
 
+	test("an old saved delayMinutes call still renders its delay", async () => {
+		const host = new ExtensionHost();
+		try {
+			const args = { delayMinutes: 30, message: "Check the team." };
+			const error = { content: [{ type: "text", text: "Failed." }] };
+			assert.deepEqual(host.renderResult("schedule_wake", error, args, { plain: true, isError: true }), ["● Schedule Wake in 30 minutes · ~4 tokens · Failed."]);
+			const call = host.tools.get("schedule_wake")!.renderCall!(args, { bold: (text) => text, fg: (_token, text) => text }, { executionStarted: true, isPartial: true }).render(300);
+			assert.deepEqual(call, ["● Schedule Wake in 30 minutes · ~4 tokens"]);
+		} finally {
+			await host.shutdown();
+		}
+	});
+
 	test("renders a compact reminder instead of raw result JSON", async () => {
 		const host = new ExtensionHost();
 		const args = { delayMinutes: 30, message: "Check whether the team needs help." };
@@ -259,6 +272,125 @@ describe("schedule_wake", () => {
 		await new Promise((resolve) => setTimeout(resolve, 200));
 
 		assert.equal(host.messages.length, 0, "Expected session shutdown to cancel pending reminders.");
+	});
+});
+
+describe("schedule_wake at", () => {
+	/** Gilad's Dec 7 case: at 4:48pm on Monday he asks for tomorrow at noon. */
+	const MONDAY_AFTERNOON = "2026-12-07T14:48:00Z";
+	const armText = async (host: ExtensionHost, params: JsonRecord): Promise<{ text: string; details: JsonRecord }> => {
+		const result = await host.executeResult("schedule_wake", { message: "Check the team.", ...params });
+		const match = /^Scheduled wake [a-z]+-[a-z]+: (.*)$/s.exec(result.content[0]!.text);
+		assert.ok(match, `Expected "Scheduled wake <slug-slug>: ...". Got: ${result.content[0]!.text}`);
+		return { text: match[1]!, details: result.details! };
+	};
+	const withHost = (timeZone: string, now: string, body: (host: ExtensionHost) => Promise<void>) => atLocalTime(timeZone, now, async () => {
+		const host = new ExtensionHost();
+		try {
+			await body(host);
+		} finally {
+			await host.shutdown();
+		}
+	});
+
+	test.each(["2026-12-08 12:00", "2026-12-08T12:00", "2026-12-08 12:00:00"])("a local time %s wakes at that wall time, with the reply delayMinutes gives", async (at) => {
+		await withHost("Asia/Jerusalem", MONDAY_AFTERNOON, async (host) => {
+			const { text, details } = await armText(host, { at });
+			assert.equal(text, "It's Mon, Dec 7, 2026, 4:48pm GMT+2 now. This session will wake in 69120 seconds (19h and 12m) at Tue, Dec 8, 2026, 12:00pm GMT+2.");
+			assert.equal(details.scheduledAt, "2026-12-08T10:00:00.000Z");
+			const byDelay = await armText(host, { delayMinutes: 1152 });
+			assert.equal(byDelay.text, text, "Expected one reply sentence for both inputs.");
+			assert.deepEqual(host.session.entries.map((entry) => entry.data.wakeAt), ["2026-12-08T10:00:00.000Z", "2026-12-08T10:00:00.000Z"]);
+		});
+	});
+
+	test.each([
+		{ at: "2026-12-09T10:00+01:00", wakes: "Wed, Dec 9, 2026, 11:00am GMT+2", scheduledAt: "2026-12-09T09:00:00.000Z" },
+		{ at: "2026-12-09T10:00:30-05:00", wakes: "Wed, Dec 9, 2026, 5:00pm GMT+2", scheduledAt: "2026-12-09T15:00:30.000Z" },
+		{ at: "2026-12-09T10:00Z", wakes: "Wed, Dec 9, 2026, 12:00pm GMT+2", scheduledAt: "2026-12-09T10:00:00.000Z" },
+	])("an ISO time with an offset, $at, wakes at that instant", async ({ at, wakes, scheduledAt }) => {
+		await withHost("Asia/Jerusalem", MONDAY_AFTERNOON, async (host) => {
+			const { text, details } = await armText(host, { at });
+			assert.ok(text.endsWith(` at ${wakes}.`), `Expected the wake time ${wakes}. Got: ${text}`);
+			assert.equal(details.scheduledAt, scheduledAt);
+		});
+	});
+
+	const rejects = async (host: ExtensionHost, params: JsonRecord, error: RegExp) => {
+		await assert.rejects(host.executeResult("schedule_wake", { message: "Check the team.", ...params }), error, `Expected ${JSON.stringify(params)} to fail.`);
+		assert.deepEqual(host.session.entries, [], "A rejected call must not record a wake.");
+	};
+
+	test.each([{}, { at: "2026-12-08 12:00", delayMinutes: 30 }])("exactly one of at or delayMinutes: %j fails", async (params) => {
+		await withHost("Asia/Jerusalem", MONDAY_AFTERNOON, async (host) => {
+			await rejects(host, params, /^Error: Pass exactly one of at \(a date-time\) or delayMinutes \(minutes from now\) to schedule_wake\. No wake was scheduled\.$/);
+		});
+	});
+
+	test.each(["tomorrow 12:00", "2026-12-08", "2026-12-08 9:00", "2026-12-08 12:00 +01:00", "2026-12-08T12:00+0100", "12/08/2026 12:00", ""])("a malformed at %j fails with an example", async (at) => {
+		await withHost("Asia/Jerusalem", MONDAY_AFTERNOON, async (host) => {
+			await rejects(host, { at }, /^Error: at must be a local date-time like "2026-12-08 12:00", or an ISO time with an offset like "2026-12-09T10:00\+01:00"\. Got ".*"\. No wake was scheduled\.$/);
+		});
+	});
+
+	test.each(["2026-02-30 12:00", "2026-12-08 24:00", "2026-13-01 12:00", "2026-12-08T12:60+01:00"])("a date or time that is not on the calendar, %s, fails", async (at) => {
+		await withHost("Asia/Jerusalem", MONDAY_AFTERNOON, async (host) => {
+			await rejects(host, { at }, new RegExp(`^Error: at "${at.replace(/\+/g, "\\+")}" is not a real date and time\\. No wake was scheduled\\.$`));
+		});
+	});
+
+	test.each(["2026-12-07 16:00", "2026-12-07 16:48", "2026-12-07T14:48Z", "2025-12-08 12:00"])("a time that is not in the future, %s, fails instead of firing now", async (at) => {
+		await withHost("Asia/Jerusalem", MONDAY_AFTERNOON, async (host) => {
+			await rejects(host, { at }, /, which is not in the future: it's Mon, Dec 7, 2026, 4:48pm GMT\+2 now\. No wake was scheduled\.$/);
+		});
+	});
+
+	test("at accepts up to 35,791 minutes ahead, the delayMinutes ceiling, and no further", async () => {
+		await withHost("Asia/Jerusalem", MONDAY_AFTERNOON, async (host) => {
+			assert.match((await armText(host, { at: "2027-01-01 13:19" })).text, /will wake in 2147460 seconds \(596h and 31m\) at Fri, Jan 1, 2027, 1:19pm GMT\+2\.$/);
+			host.session.entries.length = 0;
+			await rejects(host, { at: "2027-01-01 13:20" }, /^Error: at "2027-01-01 13:20" is Fri, Jan 1, 2027, 1:20pm GMT\+2, more than 35791 minutes \(about 24\.8 days\) from now, the longest a wake can wait\. No wake was scheduled\.$/);
+		});
+	});
+
+	test.each(["America/New_York", "Europe/Berlin"])("a local time the clocks skip in %s fails, naming why", async (timeZone) => {
+		const skipped = timeZone === "America/New_York" ? "2026-03-08 02:30" : "2026-03-29 02:30";
+		await withHost(timeZone, "2026-03-01T12:00:00Z", async (host) => {
+			await rejects(host, { at: skipped }, new RegExp(`^Error: at "${skipped}" does not exist in ${timeZone}: the clocks jump forward past it\\. No wake was scheduled\\.$`));
+		});
+	});
+
+	test.each([
+		{ timeZone: "America/New_York", at: "2026-11-01 01:30", first: "2026-11-01T01:30-04:00", second: "2026-11-01T01:30-05:00", now: "2026-10-20T12:00:00Z" },
+		{ timeZone: "Europe/Berlin", at: "2026-10-25T02:30", first: "2026-10-25T02:30+02:00", second: "2026-10-25T02:30+01:00", now: "2026-10-20T12:00:00Z" },
+	])("a local time that happens twice in $timeZone fails, offering both offsets, and each offset arms", async ({ timeZone, at, first, second, now }) => {
+		await withHost(timeZone, now, async (host) => {
+			await rejects(host, { at }, new RegExp(`^Error: at "${at}" happens twice in ${timeZone}: the clocks go back over it\\. Pass "${first.replace(/\+/g, "\\+")}" for the first or "${second.replace(/\+/g, "\\+")}" for the second\\. No wake was scheduled\\.$`));
+			const [early, late] = [await armText(host, { at: first }), await armText(host, { at: second })];
+			assert.equal(Date.parse(late.details.scheduledAt as string) - Date.parse(early.details.scheduledAt as string), 3_600_000, "Expected the two offsets an hour apart.");
+		});
+	});
+
+	test("a local time near a clock change but not on it resolves to its own offset", async () => {
+		await withHost("America/New_York", "2026-03-07T12:00:00Z", async (host) => {
+			assert.equal((await armText(host, { at: "2026-03-08 01:59" })).details.scheduledAt, "2026-03-08T06:59:00.000Z");
+			assert.equal((await armText(host, { at: "2026-03-08 03:00" })).details.scheduledAt, "2026-03-08T07:00:00.000Z");
+		});
+	});
+
+	test("an at call renders its time, pending and failed", async () => {
+		await withHost("Asia/Jerusalem", MONDAY_AFTERNOON, async (host) => {
+			const args = { at: "2026-12-08 12:00", message: "Check the team." };
+			const call = host.tools.get("schedule_wake")!.renderCall!(args, { bold: (text) => text, fg: (_token, text) => text }, { executionStarted: true, isPartial: true }).render(300);
+			assert.deepEqual(call, ["● Schedule Wake at 2026-12-08 12:00 · ~4 tokens"]);
+			const failed = { ...args, at: "2026-12-07 16:00" };
+			const error = await host.executeResult("schedule_wake", failed).then(() => undefined, (failure: Error) => failure);
+			assert.ok(error, "Expected a past at to fail.");
+			const lines = host.renderResult("schedule_wake", { content: [{ type: "text", text: error.message }] }, failed, { plain: true, isError: true, width: 400 });
+			assert.deepEqual(lines, [`● Schedule Wake at 2026-12-07 16:00 · ~4 tokens · ${error.message}`]);
+			const armed = host.renderResult("schedule_wake", await host.executeResult("schedule_wake", args), args, { plain: true });
+			assert.match(armed[0]!, /Schedule Wake for Dec 8, 12:00pm/, "Expected the armed row to show its due time, as a delayMinutes row does.");
+		});
 	});
 });
 

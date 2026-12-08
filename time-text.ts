@@ -14,6 +14,14 @@ export function humanTime(moment: Date): string {
 }
 
 /**
+ * humanTime with the weekday in front, for schedule_wake's reply only.
+ * @example humanDayTime(new Date("2026-11-07T08:47:00Z")) // with TZ=Asia/Jerusalem: "Sat, Nov 7, 2026, 10:47am GMT+2"
+ */
+export function humanDayTime(moment: Date): string {
+	return `${new Intl.DateTimeFormat("en-US", { weekday: "short" }).format(moment)}, ${humanTime(moment)}`;
+}
+
+/**
  * @example humanDuration(3665) // "1h, 1m and 5s"
  * @example humanDuration(2700) // "45m"
  * @example humanDuration(0) // "0s"
