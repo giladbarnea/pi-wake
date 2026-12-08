@@ -217,6 +217,7 @@ describe("schedule_wake", () => {
 		assert.equal(Value.Check(schema, { delayMinutes: 0, message: "Check the team." }), false, "Expected a zero delay to fail validation.");
 		assert.equal(Value.Check(schema, { delayMinutes: 35_792, message: "Check the team." }), false, "Expected a delay beyond the runtime timer range to fail validation.");
 		assert.equal(Value.Check(schema, { delayMinutes: 30, message: "" }), false, "Expected an empty wake-up message to fail validation.");
+		assert.equal(Value.Check(schema, { at: "2026-12-08 12:00", message: "Check the team." }), true, "Expected an at call without delayMinutes to pass validation.");
 
 		await host.shutdown();
 	});
@@ -330,6 +331,13 @@ describe("schedule_wake at", () => {
 	test.each(["tomorrow 12:00", "2026-12-08", "2026-12-08 9:00", "2026-12-08 12:00 +01:00", "2026-12-08T12:00+0100", "12/08/2026 12:00", ""])("a malformed at %j fails with an example", async (at) => {
 		await withHost("Asia/Jerusalem", MONDAY_AFTERNOON, async (host) => {
 			await rejects(host, { at }, /^Error: at must be a local date-time like "2026-12-08 12:00", or an ISO time with an offset like "2026-12-09T10:00\+01:00"\. Got ".*"\. No wake was scheduled\.$/);
+		});
+	});
+
+	test.each(["2026-12-08T12:00+24:00", "2026-12-08T12:00-24:00", "2026-12-08T12:00+23:60", "2026-12-08T12:00+01:60", "2026-12-08T12:00+99:99"])("an out-of-range offset, %s, fails with the format error and leaves no wake behind", async (at) => {
+		await withHost("Asia/Jerusalem", MONDAY_AFTERNOON, async (host) => {
+			await rejects(host, { at }, /^Error: at must be a local date-time like "2026-12-08 12:00", or an ISO time with an offset like "2026-12-09T10:00\+01:00"\. Got ".*"\. No wake was scheduled\.$/);
+			assert.deepEqual((await host.execute<{ reminders: unknown[] }>("list_wakes", {})).reminders, [], "Expected list_wakes to work and show no wake.");
 		});
 	});
 

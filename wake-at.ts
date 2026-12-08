@@ -6,7 +6,7 @@ export const MAX_WAKE_MINUTES = 35_791;
 
 const MINUTE_MILLISECONDS = 60_000;
 const DAY_MILLISECONDS = 24 * 60 * MINUTE_MILLISECONDS;
-const AT_PATTERN = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?(Z|[+-]\d{2}:\d{2})?$/;
+const AT_PATTERN = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)?$/;
 const NOT_SCHEDULED = "No wake was scheduled.";
 
 /** The process time zone's offset at an instant, in minutes east of UTC. */
@@ -44,6 +44,7 @@ export function wakeAtTime(at: string, now: Date): Date {
 	const wall = Date.UTC(Number(year), Number(month) - 1, Number(day), Number(hour), Number(minute), Number(second));
 	if (new Date(wall).toISOString().slice(0, 19) !== fields) throw new Error(`at "${at}" is not a real date and time. ${NOT_SCHEDULED}`);
 	const wakeAt = new Date(zone ? Date.parse(`${fields}${zone}`) : localInstant(at, wall));
+	if (Number.isNaN(wakeAt.getTime())) throw new Error(`at "${at}" is not a real date and time. ${NOT_SCHEDULED}`);
 	const ahead = wakeAt.getTime() - now.getTime();
 	if (ahead <= 0) throw new Error(`at "${at}" is ${humanDayTime(wakeAt)}, which is not in the future: it's ${humanDayTime(now)} now. ${NOT_SCHEDULED}`);
 	if (ahead > MAX_WAKE_MINUTES * MINUTE_MILLISECONDS) throw new Error(`at "${at}" is ${humanDayTime(wakeAt)}, more than ${MAX_WAKE_MINUTES} minutes (about 24.8 days) from now, the longest a wake can wait. ${NOT_SCHEDULED}`);
