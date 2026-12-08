@@ -278,24 +278,66 @@ function clockText(clock: ReminderClock, today: string): string {
 	return clock.day === today ? time : `${clock.day}, ${time}`;
 }
 
+/** A wake_when time on the list's clock. @example isoClock("2026-12-08T15:40:00.000Z").time // "5:40pm" in Asia/Jerusalem */
+function isoClock(iso: string): ReminderClock {
+	const { time, dated } = reminderDueLabels(new Date(iso));
+	return { day: dated.slice(0, dated.indexOf(",")), time, relative: "" };
+}
+
+type CheckState = "running" | "result" | "lost";
+type WakeStatus = "seen" | "requested" | "unknown";
+
+interface CheckListRow {
+	id: string;
+	slug: string;
+	state: CheckState;
+	deadline?: string;
+	lastHeartbeat: string | null;
+	wakes: Array<{ kind: string; status: WakeStatus }>;
+}
+
 interface ReminderListDetails {
 	now: string;
 	reminders: Array<{ id: string; slug: string; armedAt: string; wakeAt: string }>;
+	checks?: CheckListRow[];
 }
+
+const CHECK_STATES: Record<CheckState, { label: string; token: string }> = { running: { label: "running", token: "success" }, result: { label: "ended", token: "muted" }, lost: { label: "lost", token: "warning" } };
+const WAKE_STATUS_TOKENS: Record<WakeStatus, string> = { seen: "success", requested: "muted", unknown: "warning" };
 
 function reminderListLines(theme: ThemeLike, details: ReminderListDetails): TeamLine[] {
 	const now = reminderClock(details.now);
-	const header = headerLine(theme, "List Wakes", "", [theme.fg("muted", `${details.reminders.length} pending`), theme.fg("dim", `now ${now.time}`)]);
-	if (details.reminders.length === 0) return [header, `${treeConnector(theme, "└")}${theme.fg("muted", "no pending wakes")}`];
-	const rows = details.reminders.map((reminder) => ({ ...reminder, wake: reminderClock(reminder.wakeAt), armed: reminderClock(reminder.armedAt) }));
-	const slugWidth = Math.max(...rows.map((row) => row.slug.length));
-	const idWidth = Math.max(...rows.map((row) => row.id.length));
-	const wakeWidth = Math.max(...rows.map((row) => clockText(row.wake, now.day).length));
+	const checks = details.checks ?? [];
+	const checkCounts = (Object.keys(CHECK_STATES) as CheckState[]).flatMap((state) => {
+		const count = checks.filter((check) => check.state === state).length;
+		return count > 0 ? [theme.fg(CHECK_STATES[state].token, `${plural(count, "check")} ${CHECK_STATES[state].label}`)] : [];
+	});
+	const header = headerLine(theme, "List Wakes", "", [theme.fg("muted", `${details.reminders.length} pending`), ...checkCounts, theme.fg("dim", `now ${now.time}`)]);
+	if (details.reminders.length + checks.length === 0) return [header, `${treeConnector(theme, "└")}${theme.fg("muted", "no pending wakes")}`];
+	const reminders = details.reminders.map((reminder) => ({ ...reminder, wake: reminderClock(reminder.wakeAt), armed: reminderClock(reminder.armedAt) }));
+	const slugWidth = Math.max(...[...reminders, ...checks].map((row) => row.slug.length));
+	const idWidth = Math.max(...[...reminders, ...checks].map((row) => row.id.length));
+	const wakeWidth = Math.max(0, ...reminders.map((row) => clockText(row.wake, now.day).length));
+	const stateWidth = Math.max(0, ...checks.map((check) => CHECK_STATES[check.state].label.length));
+	const reminderCells = reminders.map((row) => ({
+		...row,
+		facts: `${theme.fg("text", "wakes ")}${theme.bold(padVisible(clockText(row.wake, now.day), wakeWidth))}  ${theme.fg("success", row.wake.relative)}`,
+		right: `armed ${clockText(row.armed, now.day)}, ${row.armed.relative}`,
+	}));
+	const checkCells = checks.map((check) => ({
+		...check,
+		facts: [
+			theme.fg(CHECK_STATES[check.state].token, padVisible(CHECK_STATES[check.state].label, stateWidth)),
+			check.state === "running" && check.deadline ? `${theme.fg("text", "until ")}${theme.bold(clockText(isoClock(check.deadline), now.day))}` : "",
+			check.wakes.map((wake) => theme.fg(WAKE_STATUS_TOKENS[wake.status], `${wake.kind} ${wake.status}`)).join(theme.fg("dim", ", ")),
+		].filter((part) => part.length > 0).join("  "),
+		right: check.lastHeartbeat ? `heartbeat ${clockText(isoClock(check.lastHeartbeat), now.day)}` : "no heartbeat",
+	}));
+	const rows = [...reminderCells, ...checkCells];
 	const cells = rows.map((row, index) => {
 		const branch = index === rows.length - 1 ? "└" : "├";
-		const wake = `${theme.fg("text", "wakes ")}${theme.bold(padVisible(clockText(row.wake, now.day), wakeWidth))}`;
-		const left = `${treeConnector(theme, branch)}${theme.fg("accent", padVisible(row.slug, slugWidth))}  ${theme.fg("muted", padVisible(row.id, idWidth))}  ${wake}  ${theme.fg("success", row.wake.relative)}`;
-		return { left, right: theme.fg("dim", `armed ${clockText(row.armed, now.day)}, ${row.armed.relative}`) };
+		const left = `${treeConnector(theme, branch)}${theme.fg("accent", padVisible(row.slug, slugWidth))}  ${theme.fg("muted", padVisible(row.id, idWidth))}  ${row.facts}`;
+		return { left, right: theme.fg("dim", row.right) };
 	});
 	// The armed column yields as a whole, before any row's wake facts would clip.
 	const rightFrom = Math.max(...cells.map((cell) => visibleLength(cell.left) + 2 + visibleLength(cell.right)));
@@ -312,7 +354,7 @@ export function renderReminderListResult(result: { isError?: boolean; content?: 
 	return new TeamLines(reminderListLines(theme, result.details as ReminderListDetails), mode);
 }
 
-type CancelOutcome = "cancelled" | "delivered" | "unknown";
+type CancelOutcome = "cancelled" | "delivered" | "unknown" | "stopped" | "stop-requested" | "already-ended" | "supervisor-gone";
 
 interface CancelResultView {
 	reminder?: string;
@@ -321,10 +363,25 @@ interface CancelResultView {
 	result: CancelOutcome;
 	message?: string;
 	wakeAt?: string;
+	/** A wake_when check's command, quoted under its row as a cancelled wake's message is. */
+	command?: string;
+	outcome?: { cause: string };
 }
 
-const CANCEL_OUTCOME_TOKENS: Record<CancelOutcome, string> = { cancelled: "success", delivered: "muted", unknown: "warning" };
-const CANCEL_OUTCOME_NOTES: Record<Exclude<CancelOutcome, "cancelled">, string> = { delivered: "already delivered, nothing to cancel", unknown: "no wake with this ID or slug" };
+const CANCEL_OUTCOME_TOKENS: Record<CancelOutcome, string> = {
+	cancelled: "success", delivered: "muted", unknown: "warning",
+	stopped: "success", "stop-requested": "warning", "already-ended": "muted", "supervisor-gone": "warning",
+};
+const CANCEL_OUTCOME_NOTES: Record<Exclude<CancelOutcome, "cancelled" | "stopped">, string> = {
+	delivered: "already delivered, nothing to cancel", unknown: "no wake with this ID or slug",
+	"stop-requested": "still running, its outcome will wake you", "already-ended": "already ended, nothing to stop", "supervisor-gone": "its supervisor exited without a result",
+};
+
+function cancelNote(theme: ThemeLike, entry: CancelResultView): string {
+	if (entry.result === "cancelled") return `${theme.fg("text", "was due ")}${theme.bold(clockText(reminderClock(entry.wakeAt!), ""))}`;
+	if (entry.result === "stopped") return `${theme.fg("text", "cause ")}${theme.bold(entry.outcome!.cause)}`;
+	return theme.fg("dim", CANCEL_OUTCOME_NOTES[entry.result]);
+}
 
 function cancelCallBody(theme: ThemeLike, args: Record<string, unknown>, counts: string[] = []): string {
 	const requested = args.reminders as string[] | undefined;
@@ -345,10 +402,10 @@ function cancelReminderLines(theme: ThemeLike, args: Record<string, unknown>, re
 	return [header, ...results.flatMap((entry, index): TeamLine[] => {
 		const branch = index === results.length - 1 ? "└" : "├";
 		const name = entry.slug ? theme.fg("accent", padVisible(entry.slug, nameWidth)) : theme.fg("warning", padVisible(entry.reminder!, nameWidth));
-		const note = entry.result === "cancelled" ? `${theme.fg("text", "was due ")}${theme.bold(clockText(reminderClock(entry.wakeAt!), ""))}` : theme.fg("dim", CANCEL_OUTCOME_NOTES[entry.result]);
-		const row = `${treeConnector(theme, branch)}${theme.fg(CANCEL_OUTCOME_TOKENS[entry.result], padVisible(entry.result, outcomeWidth))}  ${name}  ${theme.fg("muted", padVisible(entry.id ?? "", idWidth))}  ${note}`;
-		if (entry.message === undefined) return [row];
-		return [row, ...quotedBody(theme, entry.message, { lineLimit, barToken: "muted", indent: `${treeStem(theme, branch)}  ` })];
+		const row = `${treeConnector(theme, branch)}${theme.fg(CANCEL_OUTCOME_TOKENS[entry.result], padVisible(entry.result, outcomeWidth))}  ${name}  ${theme.fg("muted", padVisible(entry.id ?? "", idWidth))}  ${cancelNote(theme, entry)}`;
+		const body = entry.message ?? entry.command;
+		if (body === undefined) return [row];
+		return [row, ...quotedBody(theme, body, { lineLimit, barToken: "muted", indent: `${treeStem(theme, branch)}  ` })];
 	})];
 }
 

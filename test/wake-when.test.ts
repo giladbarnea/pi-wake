@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { afterAll, setSystemTime, test } from "bun:test";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxProviderHandle } from "@earendil-works/pi-ai";
-import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager, type SessionEntry } from "@earendil-works/pi-coding-agent";
+import { createAgentSession, DefaultResourceLoader, initTheme, ModelRuntime, SessionManager, SettingsManager, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import { lockState } from "../check-supervisor.ts";
 import { pendingWakeCount, reminderType } from "../records.ts";
 import { checkLedger, checkMessageType, checkType, processId, wakeRequestType, wakeSeenType, wakeStatus, type WakeRequest } from "../wake-when.ts";
@@ -548,3 +549,35 @@ test("an owner reopened 15 days after its unseen outcome was decided gets the re
 		if (session) await stopSession(session);
 	}
 }, 60_000);
+
+test("list_wakes and cancel_wakes draw a wake_when check's row in Pi's own theme", async () => {
+	initTheme("dark", false);
+	const piTheme = (globalThis as Record<symbol, unknown>)[Symbol.for("@earendil-works/pi-coding-agent:theme")];
+	const command = "while :; do echo hb >&3; sleep 0.3; done";
+	const check = await armed(command, 5);
+	try {
+		const args = { reminders: [check.details.slug] };
+		check.faux.setResponses([fauxAssistantMessage([fauxToolCall("list_wakes", {})]), fauxAssistantMessage([fauxToolCall("cancel_wakes", args)]), ...noted()]);
+		await check.session.prompt("List, then stop the check.");
+		const draw = (toolName: string, toolArgs: object): string[] => {
+			const reply = check.session.messages.findLast((message) => message.role === "toolResult" && message.toolName === toolName);
+			assert.ok(reply?.role === "toolResult" && !reply.isError, `${toolName} replied`);
+			type Render = NonNullable<ReturnType<typeof check.session.getToolDefinition>>["renderResult"] & {};
+			const render = check.session.getToolDefinition(toolName)!.renderResult as Render;
+			const context = { args: toolArgs, toolCallId: reply.toolCallId, isError: false } as unknown as Parameters<Render>[3];
+			return render({ content: reply.content, details: reply.details }, { expanded: false, isPartial: false }, piTheme as Parameters<Render>[2], context).render(120).map((line) => stripVTControlCharacters(line));
+		};
+		const { slug, checkId } = check.details;
+		assert.deepEqual(draw("cancel_wakes", args), [
+			"● Cancel Wakes · 1 requested · 1 stopped",
+			`  └─ stopped  ${slug}  ${checkId}  cause cancel`,
+			`       ▌ ${command}`,
+		]);
+		const list = draw("list_wakes", {});
+		assert.equal(list.length, 2, list.join("\n"));
+		assert.match(list[0]!, /^● List Wakes · 0 pending · 1 check running · now \S+ \S+$/);
+		assert.match(list[1]!, new RegExp(`^  └─ ${slug}  ${checkId}  running  until \\d{1,2}:\\d{2}[ap]m +heartbeat \\d{1,2}:\\d{2}[ap]m$`));
+	} finally {
+		await stopSession(check.session);
+	}
+}, 30_000);

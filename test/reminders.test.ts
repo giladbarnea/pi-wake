@@ -598,6 +598,81 @@ describe("reminder renderers", () => {
 		});
 	});
 
+	test("cancel_wakes draws each wake_when check outcome with its cause or note, and quotes its command", async () => {
+		const host = new ExtensionHost();
+		try {
+			const check = (slug: string, id: string, result: string, extra: JsonRecord = {}) => ({ id, slug, command: `bash ${slug}.sh`, timeoutMinutes: 30, result, ...extra });
+			const details = {
+				results: [
+					check("amber-heron", "check-1a2b3c4d", "stopped", { outcome: { checkId: "check-1a2b3c4d", cause: "cancel" } }),
+					check("brisk-otter", "check-2b3c4d5e", "stop-requested"),
+					check("calm-raven", "check-3c4d5e6f", "already-ended"),
+					check("dusty-fern", "check-4d5e6f70", "supervisor-gone"),
+				],
+				checkOutcomes: ["check-1a2b3c4d:outcome"],
+			};
+			const result = { content: [{ type: "text", text: JSON.stringify(details, null, 2) }], details };
+			const args = { all: true };
+			assert.deepEqual(host.renderResult("cancel_wakes", result, args, { plain: true, width: 130 }), [
+				"● Cancel Wakes · all pending · 1 stopped · 1 stop-requested · 1 already-ended · 1 supervisor-gone",
+				"  ├─ stopped          amber-heron  check-1a2b3c4d  cause cancel",
+				"  │    ▌ bash amber-heron.sh",
+				"  ├─ stop-requested   brisk-otter  check-2b3c4d5e  still running, its outcome will wake you",
+				"  │    ▌ bash brisk-otter.sh",
+				"  ├─ already-ended    calm-raven   check-3c4d5e6f  already ended, nothing to stop",
+				"  │    ▌ bash calm-raven.sh",
+				"  └─ supervisor-gone  dusty-fern   check-4d5e6f70  its supervisor exited without a result",
+				"       ▌ bash dusty-fern.sh",
+			]);
+			const tagged = host.renderResult("cancel_wakes", result, args);
+			assert.match(tagged[0]!, /«success:1 stopped».*«warning:1 stop-requested».*«muted:1 already-ended».*«warning:1 supervisor-gone»/, "Each check outcome count carries its outcome's color.");
+			assert.doesNotMatch(tagged.join("\n"), /«undefined:/, "Every check outcome has a theme token.");
+		} finally {
+			await host.shutdown();
+		}
+	});
+
+	test("list_wakes draws each wake_when check after the wakes, with its state, deadline, wakes and last heartbeat, and counts checks in the header", async () => {
+		await atLocalTime("Asia/Jerusalem", "2026-12-08T15:12:00Z", async () => {
+			const host = new ExtensionHost();
+			try {
+				const details = {
+					now: "Dec 8, 2026, 5:12pm GMT+2",
+					reminders: [{ id: "reminder-1", slug: "calm-otter", armedAt: "Dec 8, 2026, 5:10pm GMT+2 (2m ago)", wakeAt: "Dec 8, 2026, 5:35pm GMT+2 (in 23m)" }],
+					checks: [
+						{ id: "check-1a2b3c4d", slug: "amber-heron", command: "bash ci.sh", state: "running", armed: true, deadline: "2026-12-08T15:40:02.000Z", lastHeartbeat: "2026-12-08T15:11:58.000Z", wakes: [] },
+						{ id: "check-2b3c4d5e", slug: "brisk-otter", command: "bash deploy.sh", state: "result", armed: true, deadline: "2026-12-07T10:00:00.000Z", lastHeartbeat: "2026-12-07T09:00:00.000Z", wakes: [{ kind: "outcome", status: "seen" }] },
+						{ id: "check-3c4d5e6f", slug: "dusty-fern", command: "bash lost.sh", state: "lost", armed: false, lastHeartbeat: null, wakes: [{ kind: "outcome", status: "requested" }, { kind: "survivor", status: "unknown" }] },
+					],
+				};
+				const result = { content: [{ type: "text", text: JSON.stringify(details, null, 2) }], details };
+				const lines = host.renderResult("list_wakes", result, {}, { plain: true, width: 130 });
+				const output = lines.join("\n");
+				assert.equal(lines.length, 5, output);
+				assert.equal(lines[0], "● List Wakes · 1 pending · 1 check running · 1 check ended · 1 check lost · now 5:12pm GMT+2");
+				assert.match(lines[1]!, /^  ├─ calm-otter   reminder-1      wakes 5:35pm  in 23m +armed 5:10pm, 2m ago$/);
+				assert.match(lines[2]!, /^  ├─ amber-heron  check-1a2b3c4d  running  until 5:40pm +heartbeat 5:11pm$/, "A running check shows its deadline and last heartbeat.");
+				assert.match(lines[3]!, /^  ├─ brisk-otter  check-2b3c4d5e  ended    outcome seen +heartbeat Dec 7, 11:00am$/, "An ended check shows whether Pi saw its wake, and dates another day's heartbeat.");
+				assert.match(lines[4]!, /^  └─ dusty-fern   check-3c4d5e6f  lost     outcome requested, survivor unknown +no heartbeat$/);
+				assert.equal(new Set(lines.slice(1).map((line) => line.length)).size, 1, `Expected the right column right-aligned:\n${output}`);
+				const tagged = host.renderResult("list_wakes", result, {});
+				assert.match(tagged[0]!, /«success:1 check running».*«muted:1 check ended».*«warning:1 check lost»/);
+				assert.match(tagged[3]!, /«muted:ended  ».*«success:outcome seen»/);
+				assert.match(tagged[4]!, /«warning:lost   ».*«muted:outcome requested».*«warning:survivor unknown»/);
+
+				const narrow = host.renderResult("list_wakes", result, {}, { plain: true, width: 80 });
+				assert.match(narrow[2]!, /^  ├─ amber-heron  check-1a2b3c4d  running  until 5:40pm$/, `A narrow list drops the heartbeat column before any check fact:\n${narrow.join("\n")}`);
+
+				const checksOnly = { ...details, reminders: [] };
+				const only = host.renderResult("list_wakes", { content: result.content, details: checksOnly }, {}, { plain: true, width: 130 });
+				assert.equal(only[0], "● List Wakes · 0 pending · 1 check running · 1 check ended · 1 check lost · now 5:12pm GMT+2");
+				assert.equal(only.length, 4, `Checks without wakes draw no "no pending wakes" row:\n${only.join("\n")}`);
+			} finally {
+				await host.shutdown();
+			}
+		});
+	});
+
 	test("empty results say so, and all: true counts what it cancelled", async () => {
 		await atLocalTime("Asia/Jerusalem", "2026-11-27T16:00:00Z", async () => {
 			const host = new ExtensionHost();
