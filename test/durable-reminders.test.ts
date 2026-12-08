@@ -141,7 +141,7 @@ test("old wake names are unknown tools: Pi's plain error, nothing scheduled, lis
 			assert.ok(result?.role === "toolResult" && result.isError);
 			assert.deepEqual(result.content, [{ type: "text", text: `Tool ${name} not found` }]);
 			const output = renderSavedRow(session, directory, { id: result.toolCallId, name, arguments: {} });
-			assert.ok(output.includes(["Schedule Wake", "List Wakes", "Cancel Wakes"][index]!), output);
+			assert.ok(!output.includes(["Schedule Wake", "List Wakes", "Cancel Wakes"][index]!), output);
 			assert.ok(output.includes(`Tool ${name} not found`), `Expected Pi's plain error in the row: ${output}`);
 		}
 
@@ -157,7 +157,7 @@ test("old wake names are unknown tools: Pi's plain error, nothing scheduled, lis
 	}
 });
 
-test("a past session's schedule_reminder results restore, fire once, render as Schedule Wake, and are found by list and cancel", async () => {
+test("a past session's schedule_reminder wakes re-arm, fire once and are found by list and cancel, while their rows are Pi's plain rows", async () => {
 	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "pi-wake-old-session-"));
 	const faux = fauxProvider({ models: [{ id: "faux-reminders" }] });
 	const errors: unknown[] = [];
@@ -198,9 +198,13 @@ test("a past session's schedule_reminder results restore, fire once, render as S
 
 		const oldCalls = session.messages.flatMap(message => message.role === "assistant" ? message.content : []).filter(part => part.type === "toolCall" && part.name === "schedule_reminder");
 		assert.equal(oldCalls.length, 2);
-		const rows = () => oldCalls.map(call => renderSavedRow(session!, directory, call as { id: string; name: string; arguments: Record<string, unknown> }).split("\n").find(line => line.trim().length > 0)!.trim());
-		assert.match(rows()[0]!, /^✓ Schedule Wake for Nov 7, 11:00am/, "The delivered old-name row");
-		assert.match(rows()[1]!, /^● Schedule Wake for Nov 7, 12:30pm/, "The pending old-name row");
+		for (const call of oldCalls) {
+			const row = renderSavedRow(session, directory, call as { id: string; name: string; arguments: Record<string, unknown> });
+			const lines = row.split("\n").map(line => line.trim()).filter(line => line.length > 0);
+			assert.equal(lines[0], "schedule_reminder", `Pi's plain row heads an old-name row with the tool name: ${row}`);
+			assert.match(lines.at(-1)!, /^Scheduled wake [a-z]+-[a-z]+: It's Sat, Nov 7, 2026, 10:30am GMT\+2 now\./, "and shows the saved result text");
+			assert.ok(!row.includes("Schedule Wake"), `No wake renderer: ${row}`);
+		}
 
 		faux.setResponses([fauxAssistantMessage([fauxToolCall("list_wakes", {})]), fauxAssistantMessage("Listed.")]);
 		await session.prompt("List the wakes.");
@@ -213,7 +217,6 @@ test("a past session's schedule_reminder results restore, fire once, render as S
 		const cancelResult = session.messages.findLast(message => message.role === "toolResult" && message.toolName === "cancel_wakes");
 		const cancelled = JSON.parse((cancelResult as { content: Array<{ text: string }> }).content[0]!.text) as { results: Array<{ id: string; result: string }> };
 		assert.deepEqual(cancelled.results.map(({ id, result }) => [id, result]), [["reminder-2", "cancelled"]]);
-		assert.match(rows()[1]!, /^─ Schedule Wake for Nov 7, 12:30pm · cancelled/, "The old-name row follows the cancel");
 		await stopSession(session);
 		session = undefined;
 
