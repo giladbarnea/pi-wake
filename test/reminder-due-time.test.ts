@@ -35,7 +35,7 @@ function interactiveUi(tui: FakeTui): ExtensionUIContext {
 }
 
 /** Arms a 45-minute reminder at 10:30am Asia/Jerusalem in a Pi session whose TUI runs in `mode`, and returns Pi's own tool row for it. */
-async function armedReminderRow(mode: TuiMode, restored?: "same-session" | "fork" | "missing" | "many" | "mixed") {
+async function armedReminderRow(mode: TuiMode, restored?: "same-session" | "fork" | "missing" | "many") {
 	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "pi-simple-team-reminder-due-"));
 	const faux: FauxProviderHandle = fauxProvider({ models: [{ id: "faux-reminder-due" }] });
 	const errors: unknown[] = [];
@@ -62,7 +62,7 @@ async function armedReminderRow(mode: TuiMode, restored?: "same-session" | "fork
 		return session;
 	};
 	let session = await open(manager);
-	const messages = restored === "many" || restored === "mixed" ? Array.from({ length: 257 }, (_, index) => `Check build ${index + 1}.`) : ["Check the build."];
+	const messages = restored === "many" ? Array.from({ length: 257 }, (_, index) => `Check build ${index + 1}.`) : ["Check the build."];
 	faux.setResponses([fauxAssistantMessage(messages.map((message) => fauxToolCall("schedule_wake", { delayMinutes: 45, message }))), fauxAssistantMessage("Armed.")]);
 	await session.prompt("Arm a reminder.");
 	if (restored) {
@@ -70,17 +70,7 @@ async function armedReminderRow(mode: TuiMode, restored?: "same-session" | "fork
 		await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
 		session.dispose();
 		await resourceLoader.reload();
-		if (restored === "mixed") {
-			const oldIds = new Set(entries.flatMap(entry => entry.type === "message" && entry.message.role === "assistant" ? entry.message.content.filter(part => part.type === "toolCall").filter((_part, index) => index % 2 === 0).map(part => part.id) : []));
-			const mixed = entries.map(entry => {
-				if (entry.type !== "message") return entry;
-				const { message } = entry;
-				if (message.role === "toolResult" && oldIds.has(message.toolCallId)) return { ...entry, message: { ...message, toolName: "schedule_reminder" } };
-				if (message.role !== "assistant") return entry;
-				return { ...entry, message: { ...message, content: message.content.map(part => part.type === "toolCall" && oldIds.has(part.id) ? { ...part, name: "schedule_reminder" } : part) } };
-			});
-			session = await open(SessionManager.inMemory(directory, { id: manager.getSessionId() }, [{ type: "session", version: 3, id: manager.getSessionId(), timestamp: new Date().toISOString(), cwd: directory }, ...mixed]));
-		} else if (restored === "missing") {
+		if (restored === "missing") {
 			const detached = SessionManager.inMemory(directory, { id: manager.getSessionId() });
 			for (const entry of entries) {
 				if (entry.type !== "message") continue;
@@ -94,7 +84,7 @@ async function armedReminderRow(mode: TuiMode, restored?: "same-session" | "fork
 			session = await open(SessionManager.open(file));
 		}
 	}
-	const calls = session.messages.flatMap((message) => message.role === "assistant" ? message.content : []).filter((part) => part.type === "toolCall" && (part.name === "schedule_wake" || part.name === "schedule_reminder"));
+	const calls = session.messages.flatMap((message) => message.role === "assistant" ? message.content : []).filter((part) => part.type === "toolCall" && part.name === "schedule_wake");
 	const makePaint = (index: number) => {
 		const call = calls[index];
 		assert.ok(call?.type === "toolCall", "The faux turn ran schedule_wake.");
@@ -235,17 +225,6 @@ test("only the newest 256 completed reminder rows keep a live countdown after re
 	try {
 		assert.match(row.headerAt(0), /for Nov 7, 11:15am · ~4 tokens$/, "The 257th-newest row keeps its saved absolute time, not a countdown.");
 		assert.match(row.headerAt(1), /for 11:15am · in 45m/, "The 256th-newest row still has a countdown.");
-	} finally {
-		await row.close();
-	}
-});
-
-test("the restored 256-row window is shared by old and new tool names", async () => {
-	const row = await armedReminderRow("fullscreen", "mixed");
-	try {
-		assert.match(row.headerAt(0), /Schedule Wake for Nov 7, 11:15am · ~4 tokens/);
-		assert.match(row.headerAt(1), /Schedule Wake for 11:15am · in 45m/);
-		assert.match(row.headerAt(2), /Schedule Wake for 11:15am · in 45m/, "An old saved tool name retains its live row");
 	} finally {
 		await row.close();
 	}

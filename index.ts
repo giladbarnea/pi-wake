@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { defineTool, type ExtensionAPI, type ExtensionContext, type SlashCommandInfo, type ToolRenderers } from "@earendil-works/pi-coding-agent";
+import { defineTool, type ExtensionAPI, type ExtensionContext, type SlashCommandInfo } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { latestReminderRecords, MAX_LIVE_REMINDER_ROWS, recentReminderCalls, reminderIdsByCall, reminderType, type ReminderRecord } from "./records.ts";
 import { ReminderRedrawClock } from "./reminder-clock.ts";
@@ -87,7 +87,6 @@ export function registerReminders(pi: ExtensionAPI, onPendingChanged?: PendingLi
 	let reminderCallIds = new Map<string, string>();
 	let liveReminderCalls = new Set<string>();
 	const reminderClock = new ReminderRedrawClock();
-	const savedRenderers = new Map<string, ToolRenderers>();
 	/** This session's reminders by ID, restored from the session's records on every session start. */
 	const reminders = new Map<string, Reminder>();
 	let reminderCount = 0;
@@ -210,16 +209,8 @@ export function registerReminders(pi: ExtensionAPI, onPendingChanged?: PendingLi
 		releaseOwner();
 	});
 
-	/** Old transcripts still render without registering a callable alias. Goes with pi-wake#7 after ~Jan 3, 2027. */
-	function registerWakeTool(oldName: string, tool: ReturnType<typeof defineTool>): void {
-		const { renderShell, renderCall, renderResult } = tool;
-		savedRenderers.set(oldName, { renderShell, renderCall, renderResult });
-		pi.registerTool(tool);
-	}
-
 	function registerTools(): void {
-		pi.registerToolRenderer((name, next) => next() ?? (owner ? savedRenderers.get(name) : undefined));
-		registerWakeTool("schedule_reminder",
+		pi.registerTool(
 			defineTool({
 				name: "schedule_wake",
 				label: "Schedule Wake",
@@ -255,7 +246,7 @@ export function registerReminders(pi: ExtensionAPI, onPendingChanged?: PendingLi
 			}),
 		);
 
-		registerWakeTool("list_reminders",
+		pi.registerTool(
 			defineTool({
 				name: "list_wakes",
 				label: "List Wakes",
@@ -281,7 +272,7 @@ export function registerReminders(pi: ExtensionAPI, onPendingChanged?: PendingLi
 			}),
 		);
 
-		registerWakeTool("cancel_reminders",
+		pi.registerTool(
 			defineTool({
 				name: "cancel_wakes",
 				label: "Cancel Wakes",

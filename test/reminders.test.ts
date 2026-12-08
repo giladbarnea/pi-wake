@@ -80,7 +80,6 @@ class ExtensionHost {
 				if (event === "session_start") void Promise.resolve(handler({ reason: "startup" }, this.context)).catch(() => undefined);
 			},
 			getCommands: () => [],
-			registerToolRenderer: () => undefined,
 			registerTool: (tool: RegisteredTool) => this.tools.set(tool.name, tool),
 			getActiveTools: () => [...this.tools.keys()],
 			setActiveTools: () => undefined,
