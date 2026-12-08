@@ -5,7 +5,6 @@ import { defineTool, type ExtensionAPI, type ExtensionContext, type SlashCommand
 import { Type } from "typebox";
 import { latestReminderRecords, MAX_LIVE_REMINDER_ROWS, recentReminderCalls, reminderIdsByCall, reminderType, type ReminderRecord } from "./records.ts";
 import { ReminderRedrawClock } from "./reminder-clock.ts";
-import { explainRetiredWake, explainRetiredWakes } from "./rename-errors.ts";
 import { humanDayTime, humanDuration, humanTime } from "./time-text.ts";
 import { MAX_WAKE_MINUTES, wakeAtTime } from "./wake-at.ts";
 import { createWakeWhen } from "./wake-when.ts";
@@ -211,20 +210,15 @@ export function registerReminders(pi: ExtensionAPI, onPendingChanged?: PendingLi
 		releaseOwner();
 	});
 
-	/** Old transcripts still render without registering a callable alias. */
+	/** Old transcripts still render without registering a callable alias. Goes with pi-wake#7 after ~Jan 3, 2027. */
 	function registerWakeTool(oldName: string, tool: ReturnType<typeof defineTool>): void {
 		const { renderShell, renderCall, renderResult } = tool;
-		savedRenderers.set(oldName, {
-			renderShell,
-			renderCall,
-			renderResult: (result, options, theme, context) => renderResult!(explainRetiredWake(oldName, result, context.isError), options, theme, context),
-		});
+		savedRenderers.set(oldName, { renderShell, renderCall, renderResult });
 		pi.registerTool(tool);
 	}
 
 	function registerTools(): void {
 		pi.registerToolRenderer((name, next) => next() ?? (owner ? savedRenderers.get(name) : undefined));
-		pi.on("context", event => owner ? explainRetiredWakes(event) : undefined);
 		registerWakeTool("schedule_reminder",
 			defineTool({
 				name: "schedule_wake",
