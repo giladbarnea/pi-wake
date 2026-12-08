@@ -86,17 +86,29 @@ test("an armed reminder survives /reload and a restart, fires late once on start
 	}
 });
 
-test.each(["unsteered", "steered"] as const)("only new wake names register and old calls explain the retry in a %s turn", async (turn) => {
-	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "pi-wake-rename-"));
+/** Pi's own row for a saved tool result, through the renderers the extension resolves for that tool name. */
+function renderSavedRow(session: Awaited<ReturnType<typeof startSession>>, directory: string, call: { id: string; name: string; arguments: Record<string, unknown> }): string {
+	const result = session.messages.find(message => message.role === "toolResult" && message.toolCallId === call.id);
+	assert.ok(result?.role === "toolResult", `Missing the result of ${call.id}`);
+	initTheme("dark");
+	const renderers = session.extensionRunner.resolveToolRenderers(call.name, () => session.getToolDefinition(call.name));
+	const row = new ToolExecutionComponent(call.name, call.id, call.arguments, undefined, renderers, { requestRender() {} } as TUI, directory);
+	row.markExecutionStarted();
+	row.updateResult({ content: result.content, details: result.details, isError: result.isError });
+	return stripVTControlCharacters(row.render(200).join("\n"));
+}
+
+test("old wake names are unknown tools: Pi's plain error, nothing scheduled, listed or cancelled, and nothing projected", async () => {
+	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "pi-wake-old-names-"));
 	const manager = SessionManager.inMemory(directory);
 	const faux = fauxProvider({ models: [{ id: "faux-reminders" }] });
 	const errors: unknown[] = [];
 	const session = await startSession(directory, manager, faux, errors);
 	const oldNames = ["schedule_reminder", "list_reminders", "cancel_reminders"];
-	const replacements = ["schedule_wake", "list_wakes", "cancel_wakes"];
+	const wakeRecords = () => manager.getEntries().filter(entry => entry.type === "custom" && entry.customType === "pi-simple-team-reminder");
 	try {
 		const toolNames = session.resourceLoader.getExtensions().extensions.flatMap(extension => [...extension.tools.keys()]);
-		assert.deepEqual(toolNames, [...replacements, "wake_when"]);
+		assert.deepEqual(toolNames, ["schedule_wake", "list_wakes", "cancel_wakes", "wake_when"]);
 		const tools = session.resourceLoader.getExtensions().extensions.flatMap(extension => [...extension.tools.values()]);
 		const description = (name: string) => (tools.find(tool => tool.definition.name === name)!.definition as { description: string }).description;
 		assert.match(description("wake_when"), /^Wake this session when a shell command exits, stops sending heartbeats, or times out\./);
@@ -104,49 +116,117 @@ test.each(["unsteered", "steered"] as const)("only new wake names register and o
 		assert.ok(!description("wake_when").includes("homebrew"), "No Homebrew path");
 		assert.match(description("list_wakes"), /left out\. Also lists your wake_when checks, with each one's progress and whether Pi has seen its wakes\.$/);
 		assert.match(description("cancel_wakes"), /schedule_wake\. Also stops wake_when checks, by ID or slug or with all: true; a stopped check reports its outcome here instead of waking you\.$/);
-		const messages = [
-			"schedule_reminder was renamed to schedule_wake. Retry with schedule_wake and the same arguments. No wake was scheduled.",
-			"list_reminders was renamed to list_wakes. Retry with list_wakes and the same arguments.",
-			"cancel_reminders was renamed to cancel_wakes. Retry with cancel_wakes and the same arguments. Nothing was cancelled.",
-		];
+
+		faux.setResponses([fauxAssistantMessage([fauxToolCall("schedule_wake", { delayMinutes: 30, message: "Keep me." })]), fauxAssistantMessage("Armed.")]);
+		await session.prompt("Arm one wake.");
+		assert.equal(wakeRecords().length, 1);
+
 		const observed: string[] = [];
-		faux.setResponses([async () => {
-			if (turn === "steered") await session.steer("Continue checking the wake.");
-			return fauxAssistantMessage(oldNames.map((name, index) => fauxToolCall(name, [{ delayMinutes: 30, message: "Old tool." }, {}, { all: true }][index]!)));
-		}, context => {
-			if (turn === "steered") assert.match(JSON.stringify(context.messages.at(-1)), /Continue checking the wake\./, "Steering must follow the tool results in the next provider request");
-			for (const message of context.messages) {
-				if (message.role !== "toolResult" || !oldNames.includes(message.toolName)) continue;
-				observed.push(message.content.flatMap(part => part.type === "text" ? [part.text] : []).join("\n"));
-			}
-			return fauxAssistantMessage("I will use the new tools.");
-		}]);
-		await session.prompt("Try the three retired names.");
-		assert.deepEqual(observed, messages);
-		assert.equal(manager.getEntries().some(entry => entry.type === "custom" && entry.customType === "pi-simple-team-reminder"), false);
+		faux.setResponses([
+			fauxAssistantMessage(oldNames.map((name, index) => fauxToolCall(name, [{ delayMinutes: 30, message: "Old tool." }, {}, { all: true }][index]!))),
+			context => {
+				for (const message of context.messages) {
+					if (message.role !== "toolResult" || !oldNames.includes(message.toolName)) continue;
+					observed.push(message.content.flatMap(part => part.type === "text" ? [part.text] : []).join("\n"));
+				}
+				return fauxAssistantMessage("Those tools do not exist.");
+			},
+		]);
+		await session.prompt("Try the three old names.");
+		assert.deepEqual(observed, oldNames.map(name => `Tool ${name} not found`), "The model sees Pi's own unknown-tool error, unchanged");
+		assert.equal(wakeRecords().length, 1, "No old-name call may schedule or cancel a wake");
+
 		for (const [index, name] of oldNames.entries()) {
 			const result = session.messages.find(message => message.role === "toolResult" && message.toolName === name);
 			assert.ok(result?.role === "toolResult" && result.isError);
-			const renderer = session.extensionRunner.resolveToolRenderers(name, () => undefined);
-			initTheme("dark");
-			const row = new ToolExecutionComponent(name, result.toolCallId, {}, undefined, renderer, { requestRender() {} } as TUI, directory);
-			row.markExecutionStarted();
-			row.updateResult({ content: result.content, details: result.details, isError: true });
-			const output = stripVTControlCharacters(row.render(200).join("\n"));
-			assert.ok(output.includes(["Schedule Wake", "List Wakes", "Cancel Wakes"][index]!));
-			assert.ok(output.includes(messages[index]!), `Expected the replacement explanation in the error row: ${output}`);
+			assert.deepEqual(result.content, [{ type: "text", text: `Tool ${name} not found` }]);
+			const output = renderSavedRow(session, directory, { id: result.toolCallId, name, arguments: {} });
+			assert.ok(output.includes(["Schedule Wake", "List Wakes", "Cancel Wakes"][index]!), output);
+			assert.ok(output.includes(`Tool ${name} not found`), `Expected Pi's plain error in the row: ${output}`);
 		}
-		faux.setResponses([context => {
-			const historic = context.messages.filter(message => message.role === "toolResult" && oldNames.includes(message.toolName));
-			assert.deepEqual(historic.map(message => message.content), oldNames.map(name => [{ type: "text", text: `Tool ${name} not found` }]), "A finished batch must not be projected on a later turn");
-			return fauxAssistantMessage([fauxToolCall("schedule_wake", { delayMinutes: 30, message: "Retry." })]);
-		}, fauxAssistantMessage("Scheduled.")]);
-		await session.prompt("Retry with the new name.");
-		const wakeRecords = manager.getEntries().filter(entry => entry.type === "custom" && entry.customType === "pi-simple-team-reminder");
-		assert.equal(wakeRecords.length, 1, "Only the retry may schedule a wake");
+
+		faux.setResponses([fauxAssistantMessage([fauxToolCall("list_wakes", {})]), fauxAssistantMessage("Listed.")]);
+		await session.prompt("List the wakes.");
+		const listResult = session.messages.findLast(message => message.role === "toolResult" && message.toolName === "list_wakes");
+		const listed = JSON.parse((listResult as { content: Array<{ text: string }> }).content[0]!.text) as { reminders: Array<{ id: string }> };
+		assert.deepEqual(listed.reminders.map(reminder => reminder.id), ["reminder-1"], "The wake armed before the old-name calls is still pending");
 		assert.deepEqual(errors, []);
 	} finally {
 		await stopSession(session);
+		fs.rmSync(directory, { recursive: true, force: true });
+	}
+});
+
+test("a past session's schedule_reminder results restore, fire once, render as Schedule Wake, and are found by list and cancel", async () => {
+	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "pi-wake-old-session-"));
+	const faux = fauxProvider({ models: [{ id: "faux-reminders" }] });
+	const errors: unknown[] = [];
+	const previousTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+	process.env.TZ = "Asia/Jerusalem";
+	setSystemTime(new Date("2026-11-07T08:30:00Z"));
+	let session: Awaited<ReturnType<typeof startSession>> | undefined;
+	try {
+		const writer = SessionManager.create(directory, path.join(directory, "sessions"));
+		session = await startSession(directory, writer, faux, errors);
+		faux.setResponses([fauxAssistantMessage([
+			fauxToolCall("schedule_wake", { delayMinutes: 30, message: "Due while closed." }),
+			fauxToolCall("schedule_wake", { delayMinutes: 120, message: "Still ahead." }),
+		]), fauxAssistantMessage("Armed.")]);
+		await session.prompt("Arm two wakes.");
+		await stopSession(session);
+		session = undefined;
+
+		// What Simple Team 2.0.48 and older saved: the same records, under the old tool name.
+		const savedFile = writer.getSessionFile()!;
+		const oldFile = path.join(directory, "old-session.jsonl");
+		const renamed = fs.readFileSync(savedFile, "utf8").trim().split("\n").map(line => {
+			const entry = JSON.parse(line);
+			if (entry.type === "message" && entry.message.role === "toolResult" && entry.message.toolName === "schedule_wake") entry.message.toolName = "schedule_reminder";
+			if (entry.type === "message" && entry.message.role === "assistant") entry.message.content = entry.message.content.map((part: { type: string; name?: string }) => part.type === "toolCall" && part.name === "schedule_wake" ? { ...part, name: "schedule_reminder" } : part);
+			return JSON.stringify(entry);
+		});
+		fs.writeFileSync(oldFile, `${renamed.join("\n")}\n`);
+		assert.equal(fs.readFileSync(oldFile, "utf8").match(/"toolName":"schedule_reminder"/g)?.length, 2, "The old session's results name only schedule_reminder");
+
+		setSystemTime(new Date("2026-11-07T09:30:00Z"));
+		faux.setResponses([fauxAssistantMessage("Woke.")]);
+		const reopened = SessionManager.open(oldFile);
+		session = await startSession(directory, reopened, faux, errors);
+		await waitFor(() => session!.messages.some(message => message.role === "assistant" && JSON.stringify(message.content).includes("Woke.")), "the overdue old-name wake");
+		assert.equal(reminderMessages(reopened).length, 1);
+		assert.match(reminderMessages(reopened)[0]!, /It is 30m late: it was due at Nov 7, 2026, 11:00am GMT\+2\.\n\nDue while closed\.$/);
+
+		const oldCalls = session.messages.flatMap(message => message.role === "assistant" ? message.content : []).filter(part => part.type === "toolCall" && part.name === "schedule_reminder");
+		assert.equal(oldCalls.length, 2);
+		const rows = () => oldCalls.map(call => renderSavedRow(session!, directory, call as { id: string; name: string; arguments: Record<string, unknown> }).split("\n").find(line => line.trim().length > 0)!.trim());
+		assert.match(rows()[0]!, /^✓ Schedule Wake for Nov 7, 11:00am/, "The delivered old-name row");
+		assert.match(rows()[1]!, /^● Schedule Wake for Nov 7, 12:30pm/, "The pending old-name row");
+
+		faux.setResponses([fauxAssistantMessage([fauxToolCall("list_wakes", {})]), fauxAssistantMessage("Listed.")]);
+		await session.prompt("List the wakes.");
+		const listResult = session.messages.findLast(message => message.role === "toolResult" && message.toolName === "list_wakes");
+		const listed = JSON.parse((listResult as { content: Array<{ text: string }> }).content[0]!.text) as { reminders: Array<{ id: string; slug: string }> };
+		assert.deepEqual(listed.reminders.map(reminder => reminder.id), ["reminder-2"]);
+
+		faux.setResponses([fauxAssistantMessage([fauxToolCall("cancel_wakes", { reminders: [listed.reminders[0]!.slug] })]), fauxAssistantMessage("Cancelled.")]);
+		await session.prompt("Cancel it.");
+		const cancelResult = session.messages.findLast(message => message.role === "toolResult" && message.toolName === "cancel_wakes");
+		const cancelled = JSON.parse((cancelResult as { content: Array<{ text: string }> }).content[0]!.text) as { results: Array<{ id: string; result: string }> };
+		assert.deepEqual(cancelled.results.map(({ id, result }) => [id, result]), [["reminder-2", "cancelled"]]);
+		assert.match(rows()[1]!, /^─ Schedule Wake for Nov 7, 12:30pm · cancelled/, "The old-name row follows the cancel");
+		await stopSession(session);
+		session = undefined;
+
+		setSystemTime(new Date("2026-11-07T12:00:00Z"));
+		const again = SessionManager.open(oldFile);
+		session = await startSession(directory, again, faux, errors);
+		await Bun.sleep(300);
+		assert.equal(reminderMessages(again).length, 1, "Neither old-name wake is delivered again");
+		assert.deepEqual(errors, []);
+	} finally {
+		if (session) await stopSession(session);
+		setSystemTime();
+		process.env.TZ = previousTimeZone;
 		fs.rmSync(directory, { recursive: true, force: true });
 	}
 });

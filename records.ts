@@ -18,6 +18,7 @@ type ScheduleResult = Extract<Extract<SessionEntry, { type: "message" }>["messag
 
 function scheduledResult(entry: SessionEntry): ScheduleResult | undefined {
 	if (entry.type !== "message" || entry.message.role !== "toolResult" || entry.message.isError) return undefined;
+	// Old sessions saved schedule_reminder results. Goes with pi-wake#7 after ~Jan 3, 2027.
 	return entry.message.toolName === "schedule_wake" || entry.message.toolName === "schedule_reminder" ? entry.message : undefined;
 }
 

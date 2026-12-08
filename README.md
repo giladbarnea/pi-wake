@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-12-05T23-40
+last_updated: 2026-12-08T10-40
 ---
 
 ![Pi Wake: one light at the far end of a dark horizon](assets/wake.svg)
@@ -35,8 +35,6 @@ A wake’s name is never reused in the same session. After all 576 two-word name
 In fullscreen, recent wake results show the due time and a live countdown or elapsed time. Outside fullscreen, they keep a fixed dated time. Cancelled wakes and wakes this session cannot reach keep their dated due time and show `cancelled` or `unavailable`.
 
 Upgrading from Simple Team’s built-in reminders needs no migration. Restart Pi or run `/reload`. If you load both packages, update both copies together or remove the extra standalone copy. A pre-extraction Simple Team copy still owns its old tools until you update or remove it. Stop the old Pi process before resuming the same session elsewhere.
-
-Use the new tool names in scripts and `--tools` or `--exclude-tools` selectors. The old names are not aliases.
 
 ## Waking when a command ends
 
