@@ -147,10 +147,16 @@ function reminderBody(theme: ThemeLike, target: string, message: string, count =
 	return callBody(theme, "Schedule Wake", target, message ? [theme.fg("muted", count)] : []);
 }
 
+/** @example reminderCallTarget({ at: "2026-12-08 12:00" }) // "at 2026-12-08 12:00" */
+function reminderCallTarget(args: Record<string, unknown>): string {
+	if (typeof args.at === "string") return `at ${args.at}`;
+	return typeof args.delayMinutes === "number" ? `in ${plural(args.delayMinutes, "minute")}` : "";
+}
+
 function reminderCallBody(theme: ThemeLike, args: Record<string, unknown>): string {
-	const delayMinutes = args.delayMinutes;
 	const message = typeof args.message === "string" ? args.message : "";
-	return reminderBody(theme, typeof delayMinutes === "number" ? theme.fg("accent", `in ${plural(delayMinutes, "minute")}`) : "", message);
+	const target = reminderCallTarget(args);
+	return reminderBody(theme, target ? theme.fg("accent", target) : "", message);
 }
 
 /**

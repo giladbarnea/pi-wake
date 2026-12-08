@@ -25,7 +25,7 @@ You can `/reload` or quit Pi. Reopen the same session and its scheduled wakes ar
 
 | Tool | What it does |
 | --- | --- |
-| `schedule_wake` | Wake this session once, after `delayMinutes`, with a `message`. For periodic checks, schedule the next wake after each check. |
+| `schedule_wake` | Wake this session once, after `delayMinutes` minutes or at an `at` date-time (like `2026-12-08 12:00`, local time), with a `message`. For periodic checks, schedule the next wake after each check. |
 | `list_wakes` | See what's pending, with IDs, slugs and absolute and relative times. |
 | `cancel_wakes` | Cancel by ID or slug, or cancel every pending wake with `all: true`. |
 | `wake_when` | Wake this session when a shell command exits, stops sending heartbeats, or times out. |
