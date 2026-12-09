@@ -112,9 +112,11 @@ function headerLine(theme: ThemeLike, label: string, target: string, stats: stri
 	return `${stackPrefix(theme)}${callBody(theme, label, target, stats)}`;
 }
 
-function errorLines(theme: ThemeLike, body: string, errorText: string): string[] {
-	const firstLine = errorText.split(/\r?\n/)[0] || "failed";
-	return [`${stackPrefix(theme)}${body}${dimDot(theme)}${theme.fg("error", firstLine)}`];
+/** A failed call: a red bullet and the error's first line beside the call; the rest only expanded. */
+function errorLines(theme: ThemeLike, body: string, errorText: string, expanded: boolean): TeamLine[] {
+	const [firstLine, ...rest] = errorText.split(/\r?\n/);
+	const header = `${theme.fg("error", glyphs().bullet)}${body}${dimDot(theme)}${theme.fg("error", firstLine || "failed")}`;
+	return [header, ...(expanded ? rest : []).map((line): TeamLine => ({ prefix: "  ", text: theme.fg("error", line) }))];
 }
 
 /** The dim "N more lines · ctrl+o to expand" footer under a collapsed body. */
@@ -251,7 +253,7 @@ export function renderReminderToolResult(
 ): TeamLines | ReminderResultView {
 	const args = (context?.args ?? {}) as Record<string, unknown>;
 	if (context?.isError || result?.isError) {
-		return new TeamLines(errorLines(theme, reminderCallBody(theme, args), textContent(result)), options.expanded ? "wrap" : "clip");
+		return new TeamLines(errorLines(theme, reminderCallBody(theme, args), textContent(result), options.expanded), options.expanded ? "wrap" : "clip");
 	}
 	const details = result.details as { scheduledAt: string; message: string };
 	return new ReminderResultView(theme, Date.parse(details.scheduledAt), details.message, options.expanded, clock, reminderState, withinLiveWindow);
@@ -350,7 +352,7 @@ export function renderReminderListCall(theme: ThemeLike, context: ToolRenderCont
 
 export function renderReminderListResult(result: { isError?: boolean; content?: unknown; details?: unknown }, options: { expanded: boolean }, theme: ThemeLike, context: ToolRenderContextLike): TeamLines {
 	const mode = options.expanded ? "wrap" : "clip";
-	if (context?.isError || result?.isError) return new TeamLines(errorLines(theme, callBody(theme, "List Wakes", ""), textContent(result)), mode);
+	if (context?.isError || result?.isError) return new TeamLines(errorLines(theme, callBody(theme, "List Wakes", ""), textContent(result), options.expanded), mode);
 	return new TeamLines(reminderListLines(theme, result.details as ReminderListDetails), mode);
 }
 
@@ -416,6 +418,6 @@ export function renderReminderCancelCall(args: Record<string, unknown>, theme: T
 export function renderReminderCancelResult(result: { isError?: boolean; content?: unknown; details?: unknown }, options: { expanded: boolean }, theme: ThemeLike, context: ToolRenderContextLike): TeamLines {
 	const mode = options.expanded ? "wrap" : "clip";
 	const args = (context?.args ?? {}) as Record<string, unknown>;
-	if (context?.isError || result?.isError) return new TeamLines(errorLines(theme, cancelCallBody(theme, args), textContent(result)), mode);
+	if (context?.isError || result?.isError) return new TeamLines(errorLines(theme, cancelCallBody(theme, args), textContent(result), options.expanded), mode);
 	return new TeamLines(cancelReminderLines(theme, args, (result.details as { results: CancelResultView[] }).results, options.expanded), mode);
 }

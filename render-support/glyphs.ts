@@ -22,7 +22,7 @@ export function glyphStyle(cwd = process.cwd()): GlyphStyle {
 
 export const GLYPHS = {
 	unicode: {
-		tree: { mid: "├─ ", last: "└─ ", stem: "│  ", blank: "   " },
+		tree: { mid: "   ", last: "   ", stem: "   ", blank: "   " },
 		bullet: "● ",
 		emptyBullet: "○ ",
 		dot: " · ",

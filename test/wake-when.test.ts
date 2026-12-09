@@ -570,13 +570,13 @@ test("list_wakes and cancel_wakes draw a wake_when check's row in Pi's own theme
 		const { slug, checkId } = check.details;
 		assert.deepEqual(draw("cancel_wakes", args), [
 			"● Cancel Wakes · 1 requested · 1 stopped",
-			`  └─ stopped  ${slug}  ${checkId}  cause cancel`,
+			`     stopped  ${slug}  ${checkId}  cause cancel`,
 			`       ▌ ${command}`,
 		]);
 		const list = draw("list_wakes", {});
 		assert.equal(list.length, 2, list.join("\n"));
 		assert.match(list[0]!, /^● List Wakes · 0 pending · 1 check running · now \S+ \S+$/);
-		assert.match(list[1]!, new RegExp(`^  └─ ${slug}  ${checkId}  running  until \\d{1,2}:\\d{2}[ap]m +heartbeat \\d{1,2}:\\d{2}[ap]m$`));
+		assert.match(list[1]!, new RegExp(`^     ${slug}  ${checkId}  running  until \\d{1,2}:\\d{2}[ap]m +heartbeat \\d{1,2}:\\d{2}[ap]m$`));
 	} finally {
 		await stopSession(check.session);
 	}
