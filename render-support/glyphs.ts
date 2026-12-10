@@ -27,9 +27,11 @@ export const GLYPHS = {
 		emptyBullet: "○ ",
 		dot: " · ",
 		ok: "✓",
+		cross: "✗",
 		line: "─",
 		ellipsis: "…",
 		codeBar: "▌",
+		rule: "│",
 	},
 	ascii: {
 		tree: { mid: "|-- ", last: "`-- ", stem: "|  ", blank: "   " },
@@ -37,9 +39,11 @@ export const GLYPHS = {
 		emptyBullet: "o ",
 		dot: " - ",
 		ok: "+",
+		cross: "x",
 		line: "-",
 		ellipsis: "...",
 		codeBar: "|",
+		rule: "|",
 	},
 } as const;
 

@@ -81,6 +81,7 @@ class ExtensionHost {
 			},
 			getCommands: () => [],
 			registerTool: (tool: RegisteredTool) => this.tools.set(tool.name, tool),
+			registerMessageRenderer: () => undefined,
 			getActiveTools: () => [...this.tools.keys()],
 			setActiveTools: () => undefined,
 			appendEntry: (customType: string, data: JsonRecord) => session.entries.push({ type: "custom", customType, data }),
@@ -557,8 +558,8 @@ describe("reminder renderers", () => {
 
 				assert.equal(lines.length, 3, `Expected a header and two rows. Got:\n${output}`);
 				assert.equal(lines[0], "● List Wakes · 2 pending · now 6:30pm GMT+2");
-				assert.match(lines[1]!, new RegExp(`^     ${today} +reminder-1  wakes 6:45pm +in 15m +armed 6:05pm, 25m ago$`), "A reminder due today shows its time without a date.");
-				assert.match(lines[2]!, new RegExp(`^     ${tomorrow} +reminder-2  wakes Nov 28, 9:00am +in 14h and 30m +armed 6:10pm, 20m ago$`), "A reminder due another day shows its date.");
+				assert.match(lines[1]!, new RegExp(`^  │ ${today} +reminder-1  wakes 6:45pm +in 15m +armed 6:05pm, 25m ago$`), "A reminder due today shows its time without a date.");
+				assert.match(lines[2]!, new RegExp(`^  │ ${tomorrow} +reminder-2  wakes Nov 28, 9:00am +in 14h and 30m +armed 6:10pm, 20m ago$`), "A reminder due another day shows its date.");
 				for (const column of ["reminder-", "wakes ", "in 1"]) {
 					assert.equal(columnOf(lines[1]!, column), columnOf(lines[2]!, column), `Expected the ${JSON.stringify(column)} column aligned:\n${output}`);
 				}
@@ -582,10 +583,10 @@ describe("reminder renderers", () => {
 
 				assert.equal(lines.length, 5, `Expected a header, three outcome rows and one quoted message. Got:\n${output}`);
 				assert.equal(lines[0], "● Cancel Wakes · 3 requested · 1 cancelled · 1 delivered · 1 unknown");
-				assert.match(lines[1]!, new RegExp(`^     cancelled  ${tomorrow} +reminder-2  was due Nov 28, 9:00am$`));
-				assert.equal(lines[2], "       ▌ Re-run the webhook signature tests after the fixer pushes.");
-				assert.match(lines[3]!, new RegExp(`^     delivered  ${delivered} +reminder-3  already delivered, nothing to cancel$`));
-				assert.match(lines[4]!, /^     unknown    reminder-9 +no wake with this ID or slug$/);
+				assert.match(lines[1]!, new RegExp(`^  │ cancelled  ${tomorrow} +reminder-2  was due Nov 28, 9:00am$`));
+				assert.equal(lines[2], "  │   ▌ Re-run the webhook signature tests after the fixer pushes.");
+				assert.match(lines[3]!, new RegExp(`^  │ delivered  ${delivered} +reminder-3  already delivered, nothing to cancel$`));
+				assert.match(lines[4]!, /^  │ unknown    reminder-9 +no wake with this ID or slug$/);
 				assert.equal(columnOf(lines[1]!, "reminder-2"), columnOf(lines[3]!, "reminder-3"), `Expected the ID column aligned:\n${output}`);
 				assert.equal(columnOf(lines[1]!, "was due"), columnOf(lines[4]!, "no wake"), `Expected the note column aligned:\n${output}`);
 
@@ -615,14 +616,14 @@ describe("reminder renderers", () => {
 			const args = { all: true };
 			assert.deepEqual(host.renderResult("cancel_wakes", result, args, { plain: true, width: 130 }), [
 				"● Cancel Wakes · all pending · 1 stopped · 1 stop-requested · 1 already-ended · 1 supervisor-gone",
-				"     stopped          amber-heron  check-1a2b3c4d  cause cancel",
-				"       ▌ bash amber-heron.sh",
-				"     stop-requested   brisk-otter  check-2b3c4d5e  still running, its outcome will wake you",
-				"       ▌ bash brisk-otter.sh",
-				"     already-ended    calm-raven   check-3c4d5e6f  already ended, nothing to stop",
-				"       ▌ bash calm-raven.sh",
-				"     supervisor-gone  dusty-fern   check-4d5e6f70  its supervisor exited without a result",
-				"       ▌ bash dusty-fern.sh",
+				"  │ stopped          amber-heron  check-1a2b3c4d  cause cancel",
+				"  │   ▌ bash amber-heron.sh",
+				"  │ stop-requested   brisk-otter  check-2b3c4d5e  still running, its outcome will wake you",
+				"  │   ▌ bash brisk-otter.sh",
+				"  │ already-ended    calm-raven   check-3c4d5e6f  already ended, nothing to stop",
+				"  │   ▌ bash calm-raven.sh",
+				"  │ supervisor-gone  dusty-fern   check-4d5e6f70  its supervisor exited without a result",
+				"  │   ▌ bash dusty-fern.sh",
 			]);
 			const tagged = host.renderResult("cancel_wakes", result, args);
 			assert.match(tagged[0]!, /«success:1 stopped».*«warning:1 stop-requested».*«muted:1 already-ended».*«warning:1 supervisor-gone»/, "Each check outcome count carries its outcome's color.");
@@ -650,10 +651,10 @@ describe("reminder renderers", () => {
 				const output = lines.join("\n");
 				assert.equal(lines.length, 5, output);
 				assert.equal(lines[0], "● List Wakes · 1 pending · 1 check running · 1 check ended · 1 check lost · now 5:12pm GMT+2");
-				assert.match(lines[1]!, /^     calm-otter   reminder-1      wakes 5:35pm  in 23m +armed 5:10pm, 2m ago$/);
-				assert.match(lines[2]!, /^     amber-heron  check-1a2b3c4d  running  until 5:40pm +heartbeat 5:11pm$/, "A running check shows its deadline and last heartbeat.");
-				assert.match(lines[3]!, /^     brisk-otter  check-2b3c4d5e  ended    outcome seen +heartbeat Dec 7, 11:00am$/, "An ended check shows whether Pi saw its wake, and dates another day's heartbeat.");
-				assert.match(lines[4]!, /^     dusty-fern   check-3c4d5e6f  lost     outcome requested, survivor unknown +no heartbeat$/);
+				assert.match(lines[1]!, /^  │ calm-otter   reminder-1      wakes 5:35pm  in 23m +armed 5:10pm, 2m ago$/);
+				assert.match(lines[2]!, /^  │ amber-heron  check-1a2b3c4d  running  until 5:40pm +heartbeat 5:11pm$/, "A running check shows its deadline and last heartbeat.");
+				assert.match(lines[3]!, /^  │ brisk-otter  check-2b3c4d5e  ended    outcome seen +heartbeat Dec 7, 11:00am$/, "An ended check shows whether Pi saw its wake, and dates another day's heartbeat.");
+				assert.match(lines[4]!, /^  │ dusty-fern   check-3c4d5e6f  lost     outcome requested, survivor unknown +no heartbeat$/);
 				assert.equal(new Set(lines.slice(1).map((line) => line.length)).size, 1, `Expected the right column right-aligned:\n${output}`);
 				const tagged = host.renderResult("list_wakes", result, {});
 				assert.match(tagged[0]!, /«success:1 check running».*«muted:1 check ended».*«warning:1 check lost»/);
@@ -661,7 +662,7 @@ describe("reminder renderers", () => {
 				assert.match(tagged[4]!, /«warning:lost   ».*«muted:outcome requested».*«warning:survivor unknown»/);
 
 				const narrow = host.renderResult("list_wakes", result, {}, { plain: true, width: 80 });
-				assert.match(narrow[2]!, /^     amber-heron  check-1a2b3c4d  running  until 5:40pm$/, `A narrow list drops the heartbeat column before any check fact:\n${narrow.join("\n")}`);
+				assert.match(narrow[2]!, /^  │ amber-heron  check-1a2b3c4d  running  until 5:40pm$/, `A narrow list drops the heartbeat column before any check fact:\n${narrow.join("\n")}`);
 
 				const checksOnly = { ...details, reminders: [] };
 				const only = host.renderResult("list_wakes", { content: result.content, details: checksOnly }, {}, { plain: true, width: 130 });
@@ -681,14 +682,14 @@ describe("reminder renderers", () => {
 				const all = { all: true };
 				const cancelled = host.renderResult("cancel_wakes", await host.executeResult("cancel_wakes", all), all, { plain: true, width: 130 });
 				assert.equal(cancelled[0], "● Cancel Wakes · all pending · 2 cancelled");
-				assert.match(cancelled[1]!, new RegExp(`^     cancelled  ${today} +reminder-1  was due Nov 27, 6:45pm$`));
-				assert.match(cancelled[3]!, new RegExp(`^     cancelled  ${tomorrow} +reminder-2  was due Nov 28, 9:00am$`));
-				assert.equal(cancelled[4], "       ▌ Re-run the webhook signature tests after the fixer pushes.", "The last row's quote hangs under a blank stem.");
+				assert.match(cancelled[1]!, new RegExp(`^  │ cancelled  ${today} +reminder-1  was due Nov 27, 6:45pm$`));
+				assert.match(cancelled[3]!, new RegExp(`^  │ cancelled  ${tomorrow} +reminder-2  was due Nov 28, 9:00am$`));
+				assert.equal(cancelled[4], "  │   ▌ Re-run the webhook signature tests after the fixer pushes.", "The last row's quote hangs behind the same rule.");
 
 				const nothing = host.renderResult("cancel_wakes", await host.executeResult("cancel_wakes", all), all, { plain: true });
-				assert.deepEqual(nothing, ["● Cancel Wakes · all pending", "     nothing to cancel"]);
+				assert.deepEqual(nothing, ["● Cancel Wakes · all pending", "  │ nothing to cancel"]);
 				const empty = host.renderResult("list_wakes", await host.executeResult("list_wakes", {}), {}, { plain: true });
-				assert.deepEqual(empty, ["● List Wakes · 0 pending · now 6:30pm GMT+2", "     no pending wakes"]);
+				assert.deepEqual(empty, ["● List Wakes · 0 pending · now 6:30pm GMT+2", "  │ no pending wakes"]);
 			} finally {
 				await host.shutdown();
 			}
@@ -718,8 +719,8 @@ describe("reminder renderers", () => {
 					for (const width of [72, 85]) {
 						const lines = host.renderResult("list_wakes", result, {}, { plain: true, width, expanded });
 						const output = lines.join("\n");
-						assert.match(lines[1]!, new RegExp(`^     ${today} +reminder-1  wakes 6:45pm +in 15m$`), `Expected the full wake facts without the armed time at ${width} columns (expanded: ${expanded}):\n${output}`);
-						assert.match(lines[2]!, new RegExp(`^     ${tomorrow} +reminder-2  wakes Nov 28, 9:00am  in 14h and 30m$`), `Expected the full wake facts without the armed time at ${width} columns (expanded: ${expanded}):\n${output}`);
+						assert.match(lines[1]!, new RegExp(`^  │ ${today} +reminder-1  wakes 6:45pm +in 15m$`), `Expected the full wake facts without the armed time at ${width} columns (expanded: ${expanded}):\n${output}`);
+						assert.match(lines[2]!, new RegExp(`^  │ ${tomorrow} +reminder-2  wakes Nov 28, 9:00am  in 14h and 30m$`), `Expected the full wake facts without the armed time at ${width} columns (expanded: ${expanded}):\n${output}`);
 					}
 				}
 			} finally {

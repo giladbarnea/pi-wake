@@ -25,18 +25,20 @@ export function toolRule(theme: ThemeLike, text: string): string {
 
 export type TreeBranch = "├" | "└" | "│";
 
-export function treeGlyph(branch: TreeBranch, cwd?: string): string {
-	const glyph = configuredTreeGlyph(branch, cwd);
-	return glyphStyle(cwd) === "ascii" ? glyph : `  ${glyph}`;
+/** The faint rule two columns in, in the note bar's column: what every child row sits behind. */
+export function faintRule(theme: ThemeLike, cwd?: string): string {
+	return `  ${theme.fg("borderMuted", glyphs(cwd).rule)} `;
 }
 
+/** A child row's prefix: the faint rule, or the tree in the ASCII style. */
 export function treeConnector(theme: ThemeLike, branch: TreeBranch = "├", cwd?: string): string {
-	return toolRule(theme, treeGlyph(branch, cwd));
+	return glyphStyle(cwd) === "ascii" ? toolRule(theme, configuredTreeGlyph(branch, cwd)) : faintRule(theme, cwd);
 }
 
+/** What continues under a child row: the faint rule, or in the ASCII style the tree's stem (blank after the last row). */
 export function treeStem(theme: ThemeLike, branch: TreeBranch, cwd?: string): string {
-	if (branch === "└") return theme.fg("muted", glyphStyle(cwd) === "ascii" ? "    " : "     ");
-	return treeConnector(theme, "│", cwd);
+	if (glyphStyle(cwd) !== "ascii") return faintRule(theme, cwd);
+	return branch === "└" ? theme.fg("muted", "    ") : treeConnector(theme, "│", cwd);
 }
 
 export function toolLabel(theme: ThemeLike, label: string): string {
