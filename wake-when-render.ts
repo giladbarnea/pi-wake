@@ -7,7 +7,7 @@ import { errorLines, TeamLines, type TeamLine, type ThemeLike } from "./render.t
 import { padVisible } from "./render-support/ansi.ts";
 import { glyphs } from "./render-support/glyphs.ts";
 import { renderPendingCall, textContent } from "./render-support/text.ts";
-import { stackPrefix, toolLabel } from "./render-support/theme.ts";
+import { faintRule, stackPrefix, toolLabel } from "./render-support/theme.ts";
 import { reminderDueLabels } from "./presentation.ts";
 
 type Facts = Record<string, any>;
@@ -98,7 +98,7 @@ function quote(theme: ThemeLike, text: string, token: string): TeamLine[] {
 export function outcomeLines(theme: ThemeLike, kind: string, facts: Facts, args: Facts, expanded: boolean): TeamLine[] {
 	const view = verdict(kind, facts);
 	const note: string | undefined = facts.note ?? args.message;
-	const rule = `  ${theme.fg("borderMuted", glyphs().rule)} `;
+	const rule = faintRule(theme);
 	const top = [header(theme, view, facts, expanded), ...(note ? quote(theme, note, view.token) : [])];
 	if (!expanded) {
 		const output = outputLines(facts);

@@ -67,13 +67,13 @@ test("success rows draw exactly as before the error look", () => {
 	for (const expanded of [false, true]) {
 		expect(renderReminderListResult(list, { expanded }, theme, {}).render(180)).toEqual([
 			"«toolBullet:● »«text:List Wakes»«dim: · »«muted:1 pending»«dim: · »«dim:now 5:12pm GMT+2»",
-			`«muted:     »«accent:calm-otter»  «muted:reminder-1»  «text:wakes »5:35pm  «success:in 23m»${" ".repeat(62)}«dim:armed 5:10pm, 2m ago»`,
+			`  «borderMuted:│» «accent:calm-otter»  «muted:reminder-1»  «text:wakes »5:35pm  «success:in 23m»${" ".repeat(57)}«dim:armed 5:10pm, 2m ago»`,
 		]);
 		expect(renderReminderCancelResult(cancel, { expanded }, theme, { args: { reminders: ["calm-otter", "reminder-9"] } }).render(180)).toEqual([
 			"«toolBullet:● »«text:Cancel Wakes»«dim: · »«muted:2 requested»«dim: · »«success:1 cancelled»«dim: · »«warning:1 unknown»",
-			"«muted:     »«success:cancelled»  «accent:calm-otter»  «muted:reminder-1»  «text:was due »Dec 8, 5:35pm",
-			"«muted:     »  «muted:▌» Check the build.",
-			"«muted:     »«warning:unknown  »  «warning:reminder-9»  «muted:          »  «dim:no wake with this ID or slug»",
+			"  «borderMuted:│» «success:cancelled»  «accent:calm-otter»  «muted:reminder-1»  «text:was due »Dec 8, 5:35pm",
+			"  «borderMuted:│»   «muted:▌» Check the build.",
+			"  «borderMuted:│» «warning:unknown  »  «warning:reminder-9»  «muted:          »  «dim:no wake with this ID or slug»",
 		]);
 		expect(renderReminderToolResult(result, { expanded }, theme, {}, new ReminderRedrawClock(), () => "pending", () => true).render(180)).toEqual([
 			"«toolBullet:● »«text:Schedule Wake »«accent:for Nov 7, 11:15am»«dim: · »«muted:~4 tokens»",
