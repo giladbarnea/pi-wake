@@ -84,6 +84,8 @@ Using [Simple Team](https://github.com/giladbarnea/pi-simple-team)? It already i
 - [`@giladbarnea/pi-keep-cache-warm`](https://github.com/giladbarnea/pi-keep-cache-warm): `keep_cache_warm` keeps the prompt cache warm until the wake you just set.
 - [`@giladbarnea/pi-simple-team`](https://github.com/giladbarnea/pi-simple-team): includes Pi Wake, so every teammate has the wake tools too.
 - [`@giladbarnea/side`](https://github.com/giladbarnea/pi-side-chat): a live side chat draws its `schedule_wake`, `list_wakes` and `cancel_wakes` rows with these renderers.
+- [`@giladbarnea/pi-time-sense`](https://github.com/giladbarnea/pi-time-sense): Pi doesn't tell the agent the time; Time Sense does, so it can name an `at` time like tomorrow 09:00.
+- [`@giladbarnea/pi-context-auto-heads-up`](https://github.com/giladbarnea/pi-context-auto-heads-up): a wake turn carries whatever heads-up is due; Heads-Up never starts a turn itself.
 
 ---
 
