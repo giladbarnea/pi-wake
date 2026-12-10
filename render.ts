@@ -23,7 +23,8 @@ interface ToolRenderContextLike {
 	toolCallId?: string;
 }
 
-type TeamLine = string | { prefix: string; text: string } | { left: string; right: string; rightFrom?: number };
+/** A plain line, a line whose wrapped rows continue under `hang` (default: its prefix), or a line with a right-aligned part. */
+export type TeamLine = string | { prefix: string; text: string; hang?: string } | { left: string; right: string; rightFrom?: number };
 
 function isRightAlignedTeamLine(line: TeamLine): line is Extract<TeamLine, { right: string }> {
 	return typeof line !== "string" && "right" in line;
@@ -51,7 +52,7 @@ function wrapTeamLine(line: TeamLine, width: number): string[] {
 	const contentWidth = Math.max(1, width - visibleLength(line.prefix));
 	const wrapped = wrapTextWithAnsi(line.text, contentWidth);
 	const parts = wrapped.length > 0 ? wrapped : [""];
-	return parts.map((part) => clipToWidth(`${line.prefix}${part}`.trimEnd(), width));
+	return parts.map((part, index) => clipToWidth(`${index === 0 ? line.prefix : line.hang ?? line.prefix}${part}`.trimEnd(), width));
 }
 
 function clipToWidth(line: string, width: number): string {
@@ -113,7 +114,7 @@ function headerLine(theme: ThemeLike, label: string, target: string, stats: stri
 }
 
 /** A failed call: a red bullet and the error's first line beside the call; the rest only expanded. */
-function errorLines(theme: ThemeLike, body: string, errorText: string, expanded: boolean): TeamLine[] {
+export function errorLines(theme: ThemeLike, body: string, errorText: string, expanded: boolean): TeamLine[] {
 	const [firstLine, ...rest] = errorText.split(/\r?\n/);
 	const header = `${theme.fg("error", glyphs().bullet)}${body}${dimDot(theme)}${theme.fg("error", firstLine || "failed")}`;
 	return [header, ...(expanded ? rest : []).map((line): TeamLine => ({ prefix: "  ", text: theme.fg("error", line) }))];

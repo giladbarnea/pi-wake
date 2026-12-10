@@ -81,6 +81,7 @@ class ExtensionHost {
 			},
 			getCommands: () => [],
 			registerTool: (tool: RegisteredTool) => this.tools.set(tool.name, tool),
+			registerMessageRenderer: () => undefined,
 			getActiveTools: () => [...this.tools.keys()],
 			setActiveTools: () => undefined,
 			appendEntry: (customType: string, data: JsonRecord) => session.entries.push({ type: "custom", customType, data }),
