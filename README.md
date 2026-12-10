@@ -45,7 +45,7 @@ Using [Simple Team](https://github.com/giladbarnea/pi-simple-team)? It already i
 
 ## Back when something happens
 
-`wake_when` runs a shell check outside Pi, in its own process group: CI going green, a deploy landing, a reply arriving. The session wakes when the check exits, stops sending heartbeats, or reaches its timeout.
+`wake_when` runs a shell check outside Pi, in its own process group: CI going green, a client's email arriving, a stock dropping below your price. The session wakes when the check exits, stops sending heartbeats, or reaches its timeout.
 
 - **The wake carries the facts:** the exit status or the reason it stopped, the last 16 KiB of output, and the path of the full log.
 - **Outlives Pi:** the check keeps running if Pi closes or reloads. If it ends meanwhile, the wake comes when you reopen the session; if it's still running, the next turn gets a note with its deadline.
