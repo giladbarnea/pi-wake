@@ -20,6 +20,7 @@ wake({
 	on: (event: string, handler: (event: object, context: object) => unknown) => handlers.set(event, [...(handlers.get(event) ?? []), handler]),
 	getCommands: () => [],
 	registerTool: (tool: Tool & { name: string }) => tools.set(tool.name, tool),
+	registerToolRenderer: () => undefined,
 	registerMessageRenderer: (customType: string, renderer: MessageRenderer) => messageRenderers.set(customType, renderer),
 	getActiveTools: () => [...tools.keys()],
 	setActiveTools: () => undefined,
