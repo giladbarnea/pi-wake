@@ -265,7 +265,7 @@ export function registerReminders(pi: ExtensionAPI, onPendingChanged?: PendingLi
 			defineTool({
 				name: "schedule_wake",
 				label: "Schedule Wake",
-				description: "Schedule a one-shot wake for this session. If work needs a later check, arm it before ending your turn. For periodic checks, arm the next after each check.",
+				description: "Schedule a one-shot wake for this session. If work needs a later check, arm it before ending your turn. For periodic checks, arm the next after each check. A fork doesn't inherit your wakes.",
 				renderShell: "self",
 				renderCall: (args, theme, context) => renderReminderToolCall(args, theme, context),
 				renderResult: (result, options, theme, context) => renderReminderToolResult(result, options, theme, context, reminderClock, () => rowState(context.toolCallId), () => liveReminderCalls.has(context.toolCallId)),
