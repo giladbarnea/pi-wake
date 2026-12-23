@@ -9,6 +9,7 @@ import { humanDayTime, humanDuration, humanTime } from "./time-text.ts";
 import { MAX_WAKE_MINUTES, wakeAtTime } from "./wake-at.ts";
 import { createWakeWhen } from "./wake-when.ts";
 import type { ReminderRowState } from "./presentation.ts";
+import { nestedRenderers } from "./nested-rows.ts";
 import { renderReminderCancelCall, renderReminderCancelResult, renderReminderListCall, renderReminderListResult, renderReminderToolCall, renderReminderToolResult } from "./render.ts";
 
 type JsonRecord = Record<string, unknown>;
@@ -98,6 +99,8 @@ export function registerReminders(pi: ExtensionAPI, onPendingChanged?: PendingLi
 	const reminders = new Map<string, Reminder>();
 	let reminderCount = 0;
 	const reminderSlugs = (): string[] => [...reminders.values()].map((reminder) => reminder.slug);
+	/** Redraws a pending wake's row inside a Code Mode row, which keeps drawn lines until told, by the call's ID. */
+	const nestedPendingRows = new Map<string, () => void>();
 	const wakeWhen = createWakeWhen(pi, { newSlug: (checkSlugs) => reminderSlug(new Set([...reminderSlugs(), ...checkSlugs])) });
 
 	/** A wake row's state. Unknown only while Pi has redrawn the chat but not yet sent session_start; the row then looks pending. */
@@ -122,6 +125,15 @@ export function registerReminders(pi: ExtensionAPI, onPendingChanged?: PendingLi
 		return drawn && !(earlyRowsKey in drawn) ? drawn : earlyRows.get(name) ?? drawn;
 	});
 
+	const nestedRows = new Map<string, ToolRenderers>(tools.map((tool) => [tool.name, nestedRenderers(tool, ({ toolCallId, invalidate }) => {
+		if (rowState(toolCallId) === "pending") nestedPendingRows.set(toolCallId, invalidate);
+	})]));
+	// Pretty Codemode asks here for a nested call's renderers. Only the owner answers: a nested call leaves no entry from which another copy could read its wake's state.
+	pi.events.on("pi-tool-renderers:lookup", (request) => {
+		const renderers = owner && nestedRows.get((request as { toolName: string }).toolName);
+		if (renderers) Object.assign(request as object, { renderers });
+	});
+
 	function publishPending(): void {
 		const view = pendingView!;
 		view.pending = [...reminders.values()].flatMap((reminder) => reminder.state === "pending" ? [{ slug: reminder.slug, wakeAt: new Date(reminder.wakeAt) }] : []);
@@ -131,6 +143,11 @@ export function registerReminders(pi: ExtensionAPI, onPendingChanged?: PendingLi
 	function remindersChanged(): void {
 		publishPending();
 		reminderClock.repaint();
+		for (const [toolCallId, redraw] of nestedPendingRows) {
+			if (rowState(toolCallId) === "pending") continue;
+			nestedPendingRows.delete(toolCallId);
+			redraw();
+		}
 	}
 
 	function recordReminder(reminder: Reminder): void {
@@ -167,6 +184,7 @@ export function registerReminders(pi: ExtensionAPI, onPendingChanged?: PendingLi
 		reminderClock.stop();
 		reminderCallIds.clear();
 		liveReminderCalls.clear();
+		nestedPendingRows.clear();
 		if (owner && owners.get(owner) === token) {
 			owners.delete(owner);
 			pendingView!.pending = [];
