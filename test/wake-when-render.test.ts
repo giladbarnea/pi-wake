@@ -21,6 +21,7 @@ wake({
 	getCommands: () => [],
 	registerTool: (tool: Tool & { name: string }) => tools.set(tool.name, tool),
 	registerToolRenderer: () => undefined,
+	events: { on: () => () => undefined, emit: () => undefined },
 	registerMessageRenderer: (customType: string, renderer: MessageRenderer) => messageRenderers.set(customType, renderer),
 	getActiveTools: () => [...tools.keys()],
 	setActiveTools: () => undefined,
