@@ -514,7 +514,7 @@ export function createWakeWhen(pi: ExtensionAPI, host: WakeWhenHost) {
 	return {
 		attach,
 		detach,
-		registerTool: () => pi.registerTool(tool),
+		tool,
 		list,
 		findChecks,
 		allChecks: presentChecks,

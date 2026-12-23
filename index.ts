@@ -1,13 +1,14 @@
 import crypto from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { defineTool, type ExtensionAPI, type ExtensionContext, type SlashCommandInfo } from "@earendil-works/pi-coding-agent";
+import { defineTool, type ExtensionAPI, type ExtensionContext, type SlashCommandInfo, type ToolRenderers } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { latestReminderRecords, MAX_LIVE_REMINDER_ROWS, recentReminderCalls, reminderIdsByCall, reminderType, type ReminderRecord } from "./records.ts";
 import { ReminderRedrawClock } from "./reminder-clock.ts";
 import { humanDayTime, humanDuration, humanTime } from "./time-text.ts";
 import { MAX_WAKE_MINUTES, wakeAtTime } from "./wake-at.ts";
 import { createWakeWhen } from "./wake-when.ts";
+import type { ReminderRowState } from "./presentation.ts";
 import { renderReminderCancelCall, renderReminderCancelResult, renderReminderListCall, renderReminderListResult, renderReminderToolCall, renderReminderToolResult } from "./render.ts";
 
 type JsonRecord = Record<string, unknown>;
@@ -67,6 +68,9 @@ const pendingViewKey: unique symbol = Symbol.for("giladbarnea.pi-wake.pending-vi
 const viewState = globalThis as { [pendingViewKey]?: WeakMap<ExtensionContext["sessionManager"], PendingView> };
 const pendingViews = viewState[pendingViewKey] ??= new WeakMap();
 
+/** Marks the renderers a copy offers while no copy has registered its tools, so another copy can tell them from a registered tool's. */
+const earlyRowsKey: unique symbol = Symbol.for("giladbarnea.pi-wake.early-rows");
+
 function isBundledTeamCommand(command: SlashCommandInfo): boolean {
 	if (command.source !== "extension" || !/^team(?::\d+)?$/.test(command.name)) return false;
 	try {
@@ -80,6 +84,9 @@ function isBundledTeamCommand(command: SlashCommandInfo): boolean {
 
 export function registerReminders(pi: ExtensionAPI, onPendingChanged?: PendingListener): void {
 	const token = Symbol();
+	/** The attached session, owned or not. */
+	let session: ExtensionContext["sessionManager"] | undefined;
+	let savedWakes: { leafId: string | null; callIds: Map<string, string>; records: Map<string, ReminderRecord> } | undefined;
 	let owner: ExtensionContext["sessionManager"] | undefined;
 	let pendingView: PendingView | undefined;
 	let unsubscribe: (() => void) | undefined;
@@ -92,6 +99,28 @@ export function registerReminders(pi: ExtensionAPI, onPendingChanged?: PendingLi
 	let reminderCount = 0;
 	const reminderSlugs = (): string[] => [...reminders.values()].map((reminder) => reminder.slug);
 	const wakeWhen = createWakeWhen(pi, { newSlug: (checkSlugs) => reminderSlug(new Set([...reminderSlugs(), ...checkSlugs])) });
+
+	/** A wake row's state. Unknown only while Pi has redrawn the chat but not yet sent session_start; the row then looks pending. */
+	function rowState(toolCallId: string): ReminderRowState {
+		if (owner) return reminders.get(reminderCallIds.get(toolCallId) ?? "")?.state ?? "gone";
+		if (!session) return "pending";
+		// This copy stood down. The owner, which may be older than this copy, writes every change to the session's records: read them again when an entry was added.
+		const leafId = session.getLeafId();
+		if (savedWakes?.leafId !== leafId) {
+			const entries = session.getEntries();
+			savedWakes = { leafId, callIds: reminderIdsByCall(entries, session.getSessionId()), records: latestReminderRecords(entries, session.getSessionId()) };
+		}
+		return savedWakes.records.get(savedWakes.callIds.get(toolCallId) ?? "")?.state ?? "gone";
+	}
+
+	const tools = defineTools();
+	const earlyRows = new Map<string, ToolRenderers>(tools.map(({ name, renderShell, renderCall, renderResult }) => [name, { renderShell, renderCall, renderResult, [earlyRowsKey]: true }]));
+	// /reload, /resume and /fork redraw the chat before session_start, when no copy has registered its tools yet, and a row keeps the renderers it was built with.
+	// Resolvers run in load order, so the first loaded copy, the one that will own the session, replaces a later copy's offer with its own.
+	pi.registerToolRenderer((name, next) => {
+		const drawn = next();
+		return drawn && !(earlyRowsKey in drawn) ? drawn : earlyRows.get(name) ?? drawn;
+	});
 
 	function publishPending(): void {
 		const view = pendingView!;
@@ -148,6 +177,8 @@ export function registerReminders(pi: ExtensionAPI, onPendingChanged?: PendingLi
 
 	pi.on("session_start", (_event, context) => {
 		const manager = context.sessionManager;
+		session = manager;
+		savedWakes = undefined;
 		unsubscribe?.();
 		unsubscribe = undefined;
 		if (owner && owner !== manager) releaseOwner();
@@ -169,7 +200,7 @@ export function registerReminders(pi: ExtensionAPI, onPendingChanged?: PendingLi
 		owner = manager;
 		pendingView = view;
 		if (!toolsRegistered) {
-			registerTools();
+			for (const tool of tools) pi.registerTool(tool);
 			toolsRegistered = true;
 		}
 
@@ -192,6 +223,7 @@ export function registerReminders(pi: ExtensionAPI, onPendingChanged?: PendingLi
 	});
 
 	pi.on("session_tree", (_event, context) => {
+		savedWakes = undefined;
 		if (owner !== context.sessionManager) return;
 		liveReminderCalls = recentReminderCalls(context.sessionManager.getBranch());
 		reminderClock.repaint();
@@ -204,23 +236,21 @@ export function registerReminders(pi: ExtensionAPI, onPendingChanged?: PendingLi
 	});
 
 	pi.on("session_shutdown", () => {
+		session = undefined;
 		unsubscribe?.();
 		unsubscribe = undefined;
 		releaseOwner();
 	});
 
-	function registerTools(): void {
-		pi.registerTool(
+	function defineTools() {
+		return [
 			defineTool({
 				name: "schedule_wake",
 				label: "Schedule Wake",
 				description: "Schedule a one-shot wake for this session. If work needs a later check, arm it before ending your turn. For periodic checks, arm the next after each check.",
 				renderShell: "self",
 				renderCall: (args, theme, context) => renderReminderToolCall(args, theme, context),
-				renderResult: (result, options, theme, context) => renderReminderToolResult(result, options, theme, context, reminderClock, () => {
-					const id = reminderCallIds.get(context.toolCallId);
-					return id ? reminders.get(id)?.state ?? "gone" : "gone";
-				}, () => liveReminderCalls.has(context.toolCallId)),
+				renderResult: (result, options, theme, context) => renderReminderToolResult(result, options, theme, context, reminderClock, () => rowState(context.toolCallId), () => liveReminderCalls.has(context.toolCallId)),
 				parameters: Type.Object({
 					delayMinutes: Type.Optional(Type.Number({ exclusiveMinimum: 0, maximum: MAX_WAKE_MINUTES, description: "Minutes until this session wakes" })),
 					at: Type.Optional(Type.String({ description: "When this session wakes, instead of delayMinutes: a local date-time like 2026-12-08 12:00 (this machine's time zone), or an ISO time with an offset like 2026-12-09T10:00+01:00" })),
@@ -244,9 +274,7 @@ export function registerReminders(pi: ExtensionAPI, onPendingChanged?: PendingLi
 					};
 				},
 			}),
-		);
 
-		pi.registerTool(
 			defineTool({
 				name: "list_wakes",
 				label: "List Wakes",
@@ -270,9 +298,7 @@ export function registerReminders(pi: ExtensionAPI, onPendingChanged?: PendingLi
 					});
 				},
 			}),
-		);
 
-		pi.registerTool(
 			defineTool({
 				name: "cancel_wakes",
 				label: "Cancel Wakes",
@@ -315,8 +341,9 @@ export function registerReminders(pi: ExtensionAPI, onPendingChanged?: PendingLi
 					return toolResult({ results: [...results, ...stopped.results], checkOutcomes: stopped.checkOutcomes });
 				},
 			}),
-		);
-		wakeWhen.registerTool();
+
+			wakeWhen.tool,
+		];
 	}
 }
 
