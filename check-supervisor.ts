@@ -71,9 +71,13 @@ export function readClock(): ClockSample {
 	return JSON.parse(run.stdout) as ClockSample;
 }
 
-/** Creates the check directory without parents (a collision throws) and its stable-inode lockfiles and logs. */
+/**
+ * Creates the check directory without parents (a collision throws), its stable-inode lockfiles and logs, and the check's own copy of the supervisor's scripts.
+ * The supervisor runs a script every tick, and a package update removes the installed ones under it.
+ */
 export function prepareCheckDirectory(directory: string): void {
 	fs.mkdirSync(directory);
+	for (const name of ["tool.pl", "supervisor.sh", "timeout.pl"]) fs.copyFileSync(path.join(path.dirname(TOOL), name), path.join(directory, name));
 	for (const name of ["supervisor.lock", "program.lock", "heartbeat.log", "output.log"]) fs.writeFileSync(path.join(directory, name), "", { flag: "wx" });
 }
 
@@ -120,7 +124,7 @@ export interface SpawnedSupervisor {
 export function spawnSupervisor(directory: string, lockDescriptor: number, spec: SupervisorSpec): SpawnedSupervisor {
 	const log = fs.openSync(path.join(directory, "supervisor.log"), "a");
 	try {
-		const child = spawn(PERL, [TOOL, "start", directory, spec.cwd, String(spec.timeoutMs), String(spec.tickMs ?? TICK_MS), String(spec.stallMs ?? STALL_MS), spec.command], {
+		const child = spawn(PERL, [path.join(directory, "tool.pl"), "start", directory, spec.cwd, String(spec.timeoutMs), String(spec.tickMs ?? TICK_MS), String(spec.stallMs ?? STALL_MS), spec.command], {
 			cwd: directory,
 			detached: true,
 			stdio: ["ignore", log, log, "ignore", "pipe", "ignore", "ignore", "ignore", "ignore", lockDescriptor],
