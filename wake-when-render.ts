@@ -3,6 +3,7 @@
  * One indent and one faint rule in both states, at the note bar's column, so ctrl+o adds rows below and moves nothing sideways.
  */
 import os from "node:os";
+import { type Component, Container, MouseRegion } from "@earendil-works/pi-tui";
 import { errorLines, TeamLines, type TeamLine, type ThemeLike } from "./render.ts";
 import { padVisible } from "./render-support/ansi.ts";
 import { glyphs } from "./render-support/glyphs.ts";
@@ -150,4 +151,32 @@ export function renderCheckMessage(message: { content: unknown; details?: unknow
 	}
 	const { kind, facts } = parseFacts(content);
 	return new TeamLines(outcomeLines(theme, kind, facts, {}, options.expanded), mode);
+}
+
+/**
+ * Wraps a message renderer so a left click toggles that one message, as Pi's tool rows do.
+ * Shown = Ctrl+O's global `expanded` OR the message's clicked flag. Pi tells a renderer of a Ctrl+O change only by
+ * rendering again with the new `expanded`, so the first render that sees a change clears every clicked flag.
+ */
+export function clickToggledMessages<Message extends { content: unknown }, Options extends { expanded: boolean }, Theme>(
+	render: (message: Message, options: Options, theme: Theme) => Component,
+): (message: Message, options: Options, theme: Theme) => Component {
+	/** By content, which names its check and outlives the message object when Pi rebuilds the chat. */
+	const clicked = new Set<string>();
+	let globalExpanded = false;
+	return (message, options, theme) => {
+		if (options.expanded !== globalExpanded) clicked.clear();
+		globalExpanded = options.expanded;
+		const key = JSON.stringify(message.content);
+		const view = (): Component => render(message, { ...options, expanded: options.expanded || clicked.has(key) }, theme);
+		const holder = new Container();
+		holder.addChild(view());
+		return new MouseRegion(holder, (event) => {
+			if (event.type !== "click" || event.button !== "left") return undefined;
+			if (!clicked.delete(key)) clicked.add(key);
+			holder.clear();
+			holder.addChild(view());
+			return { handled: true };
+		});
+	};
 }
