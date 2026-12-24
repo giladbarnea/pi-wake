@@ -6,7 +6,7 @@ import { Type } from "typebox";
 import { lockState, lockSupervisor, lockSupported, observeCheck, OverdueTracker, overdueDeadline, prepareCheckDirectory, readClock, spawnSupervisor, type CheckObservation, type CheckResult, type ClockSample, type Heartbeat, type Progress, type Started } from "./check-supervisor.ts";
 import { humanDuration, humanTime } from "./time-text.ts";
 import * as text from "./wake-when-text.ts";
-import { renderCheckMessage, wakeWhenRenderers } from "./wake-when-render.ts";
+import { clickToggledMessages, renderCheckMessage, wakeWhenRenderers } from "./wake-when-render.ts";
 
 /** wake_when's Pi side: the tool, the session ledger, reconcile and delivery, and the "seen" receipt. */
 
@@ -190,7 +190,7 @@ export function createWakeWhen(pi: ExtensionAPI, host: WakeWhenHost) {
 	/** Checks whose folder another session swept before their outcome was delivered: each gets one outcome-expired wake. */
 	let expired: CheckRecord[] = [];
 
-	pi.registerMessageRenderer(checkMessageType, renderCheckMessage);
+	pi.registerMessageRenderer(checkMessageType, clickToggledMessages(renderCheckMessage));
 
 	const retired = (id: string): boolean => ledger.requests.has(id) || ledger.replied.has(id);
 
