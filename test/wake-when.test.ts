@@ -21,11 +21,11 @@ afterAll(() => {
 });
 let directories = 0;
 
-async function startSession(directory: string, sessionManager: SessionManager, faux: FauxProviderHandle, errors: unknown[]) {
+async function startSession(directory: string, sessionManager: SessionManager, faux: FauxProviderHandle, errors: unknown[], extension = extensionPath) {
 	const modelRuntime = await ModelRuntime.create({ authPath: path.join(directory, "auth.json"), modelsPath: null, refreshOnCreate: false });
 	modelRuntime.registerNativeProvider(faux.provider);
 	await modelRuntime.setRuntimeApiKey(faux.provider.id, "local-test");
-	const resourceLoader = new DefaultResourceLoader({ cwd: directory, agentDir: directory, additionalExtensionPaths: [extensionPath], noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true });
+	const resourceLoader = new DefaultResourceLoader({ cwd: directory, agentDir: directory, additionalExtensionPaths: [extension], noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true });
 	await resourceLoader.reload();
 	const { session } = await createAgentSession({
 		cwd: directory, agentDir: directory, model: faux.getModel(), modelRuntime, resourceLoader, sessionManager,
@@ -57,13 +57,13 @@ const factsOf = (content: unknown): Record<string, unknown> => JSON.parse(String
 const noted = () => Array.from({ length: 12 }, () => fauxAssistantMessage("Noted."));
 
 /** A persisted session with the extension, its faux provider, and the reply of one wake_when call. */
-async function armed(command: string, timeoutMinutes = 1) {
+async function armed(command: string, timeoutMinutes = 1, extension = extensionPath) {
 	const directory = path.join(root, `session-${++directories}`);
 	fs.mkdirSync(directory);
 	const manager = SessionManager.create(directory, path.join(directory, "sessions"));
 	const faux = fauxProvider({ models: [{ id: "faux-wake-when" }] });
 	const errors: unknown[] = [];
-	const session = await startSession(directory, manager, faux, errors);
+	const session = await startSession(directory, manager, faux, errors, extension);
 	faux.setResponses([fauxAssistantMessage([fauxToolCall("wake_when", { command, timeoutMinutes, message: "Check the build." })]), ...noted()]);
 	await session.prompt("Arm a check.");
 	const result = session.messages.find((message) => message.role === "toolResult" && message.toolName === "wake_when");
@@ -102,6 +102,30 @@ test("an outcome before the first heartbeat comes back in the tool reply and is 
 		assert.equal(wakeMessages(check.manager).length, 0);
 		assert.equal(custom(check.manager, wakeRequestType).length, 0);
 	} finally {
+		await stopSession(check.session);
+	}
+}, 30_000);
+
+test("a running check survives an update that takes the installed package away for a while, and its exit still wakes the session", async () => {
+	const source = path.dirname(extensionPath);
+	const installed = path.join(root, "installed", "pi-wake");
+	for (const name of fs.readdirSync(source).filter((name) => /\.ts$|^(?:check-supervisor|render-support|package\.json)$/.test(name))) fs.cpSync(path.join(source, name), path.join(installed, name), { recursive: true });
+	const go = path.join(root, "update-go");
+	const check = await armed(`until [ -e '${go}' ]; do "$WAKE_WHEN_TIMEOUT" 5 true || exit 9; echo hb >&3; sleep 0.2; done; echo cleaned up; exit 3`, 1, path.join(installed, "index.ts"));
+	const consoleError = console.error;
+	console.error = () => undefined;
+	try {
+		assert.equal(check.details.state, "armed");
+		fs.renameSync(installed, `${installed}-old`);
+		await Bun.sleep(3_500);
+		fs.renameSync(`${installed}-old`, installed);
+		fs.writeFileSync(go, "");
+		const [wake] = await waitFor(() => wakeMessages(check.manager).length > 0 && wakeMessages(check.manager), "the exit wake");
+		const facts = factsOf(wake!.content);
+		assert.deepEqual([facts.cause, facts.waitValue, facts.outputTail], ["exit", 3, "cleaned up\n"]);
+		assert.deepEqual(check.errors, []);
+	} finally {
+		console.error = consoleError;
 		await stopSession(check.session);
 	}
 }, 30_000);
