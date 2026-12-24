@@ -2,6 +2,10 @@
 
 <!-- Pi shows new entries after an update: what's new for the user (improvements, fixes, breaking changes), in one to three short lines. Add yours at the top, under "## Unreleased"; the release writes the version number. -->
 
+## Unreleased
+
+- `schedule_wake` now tells agents that a fork doesn't inherit their wakes.
+
 ## 1.0.15
 
 - A left click now expands and collapses the message of a finished `wake_when` check. Ctrl+O still switches all of them.
