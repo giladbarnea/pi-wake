@@ -1,6 +1,6 @@
 {
   "name": "@giladbarnea/pi-wake",
-  "version": "1.0.15",
+  "version": "1.0.16",
   "description": "Durable one-shot reminders for Pi sessions.",
   "keywords": [
     "pi-package",
